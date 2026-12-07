@@ -37,14 +37,18 @@
         <div class="course-name"><span class="course-code">COURSE 01</span><h2>研究院小道</h2></div>
         <div class="course-tools">
           <span class="weather"><i data-icon="sun"></i> 晴天</span>
+          <button id="ride-help" class="touch-only" aria-label="玩法说明" title="玩法说明"><i data-icon="circle-help"></i></button>
           <button id="view-toggle" aria-label="切换俯视视角" title="切换俯视视角"><i data-icon="layers-2"></i></button>
           <button id="expand" aria-label="全屏赛道" title="全屏赛道"><i data-icon="maximize"></i></button>
         </div>
       </div>
       <div class="scene" id="scene">
-        <canvas id="viewport" tabindex="0" aria-label="研究院三维骑行赛道。按回车出发，左右键转向，空格蹬车或撞击。"></canvas>
+        <canvas id="viewport" tabindex="0" aria-label="研究院三维骑行赛道"></canvas>
         <button id="view-chip" class="view-chip" disabled><span class="led"></span><span id="view-label">赛道预览</span><span id="quick-pause" hidden><i data-icon="pause"></i></span></button>
-        <button id="push-mode" class="push-mode" hidden><i data-icon="footprints"></i><span id="push-label">下车推行</span><kbd>E</kbd></button>
+        <div class="scene-actions">
+          <button id="touch-flight" class="touch-only touch-flight" hidden><i data-icon="feather"></i>腾空</button>
+          <button id="push-mode" class="push-mode" hidden><i data-icon="footprints"></i><span id="push-label">下车推行</span><kbd>E</kbd></button>
+        </div>
         <div class="achievement-toast" id="achievement-toast" role="status" hidden><i data-icon="trophy"></i><span>成就解锁 <strong>breaking bad!</strong></span></div>
         <div id="finish-tag" class="map-pin finish-pin"><i data-icon="flag-triangle-right"></i> 研究院入口</div>
         <div id="rider-tag" class="map-pin rider-pin"><i data-icon="navigation-2"></i><span>起点</span></div>
@@ -52,15 +56,22 @@
         <div class="layer" id="result-layer" hidden>
           <div class="result-card"><span id="result-kicker" class="micro"></span><h2 id="result-title"></h2><p id="result-detail"></p><div class="result-actions"><button class="primary" id="result-go"></button><button class="secondary" id="result-garage">返回车库</button></div></div>
         </div>
-        <div class="touch-controls" id="touch-controls" hidden>
-          <div class="touch-dir"><button data-hold="left" aria-label="向左"><i data-icon="arrow-left"></i></button><button data-hold="right" aria-label="向右"><i data-icon="arrow-right"></i></button></div>
-          <button id="touch-flight" hidden>腾空</button><button id="touch-gas" data-hold="gas" hidden>加油</button><button id="touch-pedal">蹬车 / 撞击</button><button data-hold="brake">刹车</button>
-        </div>
       </div>
       <div class="telemetry">
         <div class="speed-stat"><i data-icon="gauge"></i><div><span class="stat-label">当前速度</span><div><strong id="speed">00</strong> <small>KM/H</small></div></div></div>
         <div class="scan-stat"><i data-icon="scan-line"></i><div><span class="stat-label">扫描状态</span><div class="scan-status"><span class="led" id="scan-led"></span><strong id="scan-text">安全</strong></div><div class="scan-meter" hidden><span id="scan-bar"></span></div></div></div>
         <div class="time-stat"><i data-icon="timer"></i><div><span class="stat-label">骑行用时</span><strong id="elapsed">00:00.00</strong></div></div>
+      </div>
+      <div class="touch-controls" id="touch-controls" role="group" aria-label="骑行操作" hidden>
+        <div class="touch-dir" id="touch-steering" role="group" aria-label="转向">
+          <button type="button" data-hold="left" aria-label="按住左转"><i data-icon="arrow-left"></i><span>左转</span></button>
+          <button type="button" data-hold="right" aria-label="按住右转"><i data-icon="arrow-right"></i><span>右转</span></button>
+        </div>
+        <div class="touch-drive">
+          <button type="button" data-hold="brake" aria-label="按住刹车">刹车</button>
+          <button type="button" id="touch-pedal" class="touch-primary"><small>连点</small><strong id="touch-pedal-label">蹬车</strong></button>
+          <button type="button" id="touch-gas" class="touch-primary" data-hold="gas" hidden><small>按住 · <span id="touch-gas-value">0%</span></small><strong>加油</strong></button>
+        </div>
       </div>
     </section>
 
@@ -78,8 +89,14 @@
           </button>
         </div>
         <div class="input-setting">
-          <div class="pedal-setting" id="pedal-setting"><i data-icon="keyboard"></i><span id="pedal-tip">连按 <kbd>SPACE</kbd> 蹬车加速</span></div>
-          <div class="throttle-setting" id="throttle-setting" hidden><label for="throttle"><i data-icon="sliders-horizontal"></i> 油门推子 <output id="throttle-value">0%</output></label><input type="range" id="throttle" min="0" max="100" value="0" step="1"></div>
+          <div class="pedal-setting" id="pedal-setting">
+            <span class="keyboard-only"><i data-icon="keyboard"></i></span><span class="keyboard-only" id="pedal-tip">连按 <kbd>SPACE</kbd> 蹬车加速</span>
+            <span class="touch-only"><i data-icon="bike"></i></span><span class="touch-only">左手转向，右手连点「蹬车」加速。</span>
+          </div>
+          <div class="throttle-setting" id="throttle-setting" hidden>
+            <div class="keyboard-only"><label for="throttle"><i data-icon="sliders-horizontal"></i> 油门推子 <output id="throttle-value">0%</output></label><input type="range" id="throttle" min="0" max="100" value="0" step="1"></div>
+            <div class="touch-only touch-setting"><i data-icon="zap"></i><span>左手转向，右手按住「加油」，松手收油。</span></div>
+          </div>
         </div>
         <button id="start" class="primary"><span><i data-icon="play"></i> 开始骑行</span><i data-icon="arrow-up-right"></i></button>
       </section>
@@ -96,21 +113,22 @@
       </section>
     </aside>
   </div>
-  <section class="controls-panel" aria-label="键位速查">
+  <section class="controls-panel" aria-label="操作速查">
     <div class="controls-title"><i data-icon="gamepad-2"></i><h2>操作指南</h2></div>
-    <div class="key-guide"><span><kbd>←</kbd> <kbd>→</kbd> 转向 / 掉头</span><span><kbd>SPACE</kbd> 蹬车 / 撞击</span><span><kbd>↓</kbd> 刹车</span><span><kbd>E</kbd> 推车 / 上车</span><span><kbd>F</kbd> 腾空</span><span><kbd>ESC</kbd> 暂停</span></div>
+    <div class="key-guide keyboard-only"><span><kbd>←</kbd> <kbd>→</kbd> 转向 / 掉头</span><span><kbd>SPACE</kbd> 蹬车 / 撞击</span><span><kbd>↓</kbd> 刹车</span><span><kbd>E</kbd> 推车 / 上车</span><span><kbd>F</kbd> 腾空</span><span><kbd>ESC</kbd> 暂停</span></div>
+    <p class="touch-only touch-guide">左手按住方向键转弯，右手连点蹬车或按住加油。遇到路障时连点「撞击」。</p>
   </section>
 </main>
 <dialog id="help-dialog">
   <div class="dialog-head"><span class="micro">RIDER HANDBOOK</span><button id="close-help" aria-label="关闭玩法说明"><i data-icon="x"></i></button></div>
   <h2>玩法说明</h2>
   <ol class="rules">
-    <li><b>选车起步</b><p>起点在林荫大道上，车头正对石墩入口。自行车靠连按空格加速，最快 30 km/h。电瓶车用油门推子或 ↑ 加油，最高 15 km/h。按住 ↓ 刹车。</p></li>
-    <li><b>越过路缘石</b><p>自行车至少要以 20 km/h 冲上路缘石。电瓶车到路缘前按 E 下车，扶车步行上坎，等整车上去后再按 E 上车。也可以点画面上的推车按钮。</p></li>
-    <li><b>转弯与掉头</b><p>按住 ← → 或 A、D 转动车头，车辆沿车头方向前进。刹停后也能转身，再次加速就能骑回刚经过的位置。</p></li>
-    <li><b>通过路障</b><p>左侧灌木封路，右侧树林留有一条小径。靠近路障后连按空格，石墩撞 4 下、告示牌撞 3 下。破坏状态会保留到本局结束，下一局开始时复原。</p></li>
+    <li><b>选车起步</b><p class="keyboard-only">起点在林荫大道上，车头正对石墩入口。自行车靠连按空格加速，最快 30 km/h。电瓶车用油门推子或 ↑ 加油，最高 15 km/h。按住 ↓ 刹车。</p><p class="touch-only">右手连点「蹬车」，点得越快加速越快，自行车最高 30 km/h。电瓶车按住「加油」提速至最高 15 km/h，松手收油。「刹车」按住就能更快停下。</p></li>
+    <li><b>越过路缘石</b><p>自行车至少要以 20 km/h 冲上路缘石。<span class="keyboard-only">电瓶车到路缘前按 E 下车，扶车步行上坎，等整车上去后再按 E 上车。也可以点画面上的推车按钮。</span><span class="touch-only">电瓶车到路缘前点「下车推行」，等整车通过再点「重新上车」。</span></p></li>
+    <li><b>转弯与掉头</b><p><span class="keyboard-only">按住 ← → 或 A、D 转动车头，车辆沿车头方向前进。</span><span class="touch-only">左手按住「左转」或「右转」，同时用右手加速。手指横滑到另一侧就能换方向。</span>刹停后也能转身，再次加速就能骑回刚经过的位置。</p></li>
+    <li><b>通过路障</b><p>左侧灌木封路，右侧树林留有一条小径。靠近路障后<span class="keyboard-only">连按空格</span><span class="touch-only">连点「撞击」</span>，石墩撞 4 下、告示牌撞 3 下。破坏状态会保留到本局结束，下一局开始时复原。</p></li>
     <li><b>breaking bad!</b><p>单局内击碎全部 7 个石墩即可解锁。可以掉头补上遗漏的石墩，车库会记录本局击碎了哪几个。成就解锁后会保存在本机。</p></li>
-    <li><b>进入研究院</b><p>留意橙色巡逻光束，在扫描值填满前离开，穿过路障后驶入终点旗门。每通关 3 次可得 1 次腾空，骑行时按 F 使用。</p></li>
+    <li><b>进入研究院</b><p>留意橙色巡逻光束，在扫描值填满前离开，穿过路障后驶入终点旗门。每通关 3 次可得 1 次腾空，骑行时<span class="keyboard-only">按 F</span><span class="touch-only">点「腾空」</span>使用。</p></li>
   </ol>
   <button class="primary" id="got-it">返回赛道 <i data-icon="arrow-right"></i></button>
 </dialog>
