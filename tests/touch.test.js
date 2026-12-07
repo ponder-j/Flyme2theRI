@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bindTouchControls } from '../src/touch.js';
+import { bindActionButton, bindTouchControls } from '../src/touch.js';
 
 function fixture() {
   const buttons = Object.fromEntries(['left', 'right', 'gas', 'brake', 'pedal'].map(action => {
@@ -85,4 +85,62 @@ test('pedal accepts keyboard clicks and counts a physical tap only once', () => 
   buttons.pedal.hidden = true;
   emit(buttons.pedal, 'click', { detail: 0 });
   assert.equal(count.taps, 2);
+});
+
+function actionFixture() {
+  const button = new EventTarget();
+  button.setPointerCapture = () => {};
+  button.contains = node => node === button;
+  button.ownerDocument = { elementFromPoint: x => x >= 0 && x <= 50 ? button : null };
+  const activations = [];
+  bindActionButton(button, event => activations.push(event.type));
+  function emit(type, extra = {}) {
+    const event = Object.assign(new Event(type), {
+      button: 0, pointerType: 'touch', pointerId: 2, isPrimary: false,
+      detail: 1, clientX: 25, clientY: 10, ...extra,
+    });
+    button.dispatchEvent(event);
+  }
+  return { emit, activations };
+}
+
+test('a second finger activates an action on release; its later click is consumed', () => {
+  const { emit, activations } = actionFixture();
+  emit('pointerdown');
+  assert.deepEqual(activations, []);
+  emit('pointerup');
+  emit('click', { detail: 0 });
+  assert.deepEqual(activations, ['pointerup']);
+  emit('pointerdown');
+  emit('pointerup');
+  emit('click', { pointerType: undefined, pointerId: undefined, clientX: 24.75 });
+  assert.deepEqual(activations, ['pointerup', 'pointerup']);
+});
+
+test('action buttons preserve primary touch, mouse and keyboard clicks after a second-finger tap', () => {
+  const { emit, activations } = actionFixture();
+  emit('pointerdown');
+  emit('pointerup');
+  emit('click', { detail: 0, pointerType: '', pointerId: -1 });
+  for (const pointerType of ['touch', 'mouse']) {
+    const primary = { pointerType, pointerId: 1, isPrimary: true };
+    emit('pointerdown', primary);
+    emit('pointerup', primary);
+    emit('click', primary);
+  }
+  assert.deepEqual(activations, ['pointerup', 'click', 'click', 'click']);
+});
+
+test('dragging off an action button or cancelling a secondary touch does not activate it', () => {
+  const { emit, activations } = actionFixture();
+  emit('pointerdown');
+  emit('pointerup', { clientX: 80 });
+  emit('click', { clientX: 80 });
+  emit('pointerdown');
+  emit('pointercancel');
+  emit('click');
+  emit('pointerdown');
+  emit('lostpointercapture');
+  emit('pointerup');
+  assert.deepEqual(activations, []);
 });

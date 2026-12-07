@@ -3,7 +3,7 @@ import { createGame } from './game.js';
 import { CURB_SPEED, curbZAt } from './course.js';
 import { createView } from './render.js';
 import { fillIcons, icon } from './icons.js';
-import { bindTouchControls } from './touch.js';
+import { bindActionButton, bindTouchControls } from './touch.js';
 
 const $ = id => document.getElementById(id);
 fillIcons();
@@ -68,7 +68,9 @@ function focusCourse() {
 
 function updateTouchAction() {
   const obstacle = state.blockedBy === 'barrier' || state.blockedBy === 'sign';
-  const action = obstacle ? 'strike' : state.vehicle === 'bike' ? 'pedal' : state.pushing ? 'walk' : 'gas';
+  let action = 'pedal';
+  if (obstacle) action = 'strike';
+  else if (state.vehicle === 'scooter') action = state.pushing ? 'walk' : 'gas';
   if (action === displayedAction) return;
   displayedAction = action;
   if (action !== 'gas') touch.release('gas');
@@ -161,6 +163,7 @@ function handleEvent(name, data = {}) {
       break;
     case 'start':
       keys.clear(); touch.clear();
+      if (touchInput.matches && state.vehicle === 'scooter') setThrottle(0);
       $('achievement-toast').hidden = true;
       showPhase();
       if (touchInput.matches) notify(state.vehicle === 'bike' ? '左手转向，右手连点「蹬车」加速。' : '按住「加油」起步，松开收油，到路缘前点「下车推行」。', 3);
@@ -269,9 +272,9 @@ function syncExpand() {
   view?.resize();
 }
 $('start').addEventListener('click', mainAction);
-$('view-chip').addEventListener('click', () => game.pause());
-$('result-go').addEventListener('click', mainAction);
-$('result-garage').addEventListener('click', async () => {
+bindActionButton($('view-chip'), () => game.pause());
+bindActionButton($('result-go'), mainAction);
+bindActionButton($('result-garage'), async () => {
   if (document.fullscreenElement === course) await document.exitFullscreen();
   course.classList.remove('expanded');
   syncExpand();
@@ -287,8 +290,8 @@ throttle.addEventListener('wheel', event => {
   setThrottle(state.throttle - Math.sign(event.deltaY) * 0.05);
 }, { passive: false });
 $('flight').addEventListener('click', tryFlight);
-$('touch-flight').addEventListener('click', tryFlight);
-$('push-mode').addEventListener('click', togglePush);
+bindActionButton($('touch-flight'), tryFlight);
+bindActionButton($('push-mode'), togglePush);
 $('sound').addEventListener('click', async () => {
   try {
     audio ??= new (window.AudioContext || window.webkitAudioContext)();
@@ -306,9 +309,9 @@ function openHelp() {
   $('close-help').focus();
 }
 $('help').addEventListener('click', openHelp);
-$('ride-help').addEventListener('click', openHelp);
-$('got-it').addEventListener('click', () => help.close());
-$('close-help').addEventListener('click', () => help.close());
+bindActionButton($('ride-help'), openHelp);
+bindActionButton($('got-it'), () => help.close());
+bindActionButton($('close-help'), () => help.close());
 help.addEventListener('click', event => { if (event.target === help && !event.target.closest('.rules')) {
   const rect = help.getBoundingClientRect();
   if (event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom) help.close();
@@ -317,7 +320,7 @@ help.addEventListener('close', () => {
   if (resumeAfterHelp && state.phase === 'paused' && !document.hidden) game.resume();
   resumeAfterHelp = false;
 });
-$('view-toggle').addEventListener('click', () => {
+bindActionButton($('view-toggle'), () => {
   const overhead = view?.toggleView();
   const label = overhead ? '切换立体视角' : '切换俯视视角';
   $('view-toggle').innerHTML = icon(overhead ? 'map' : 'layers-2');
@@ -325,7 +328,7 @@ $('view-toggle').addEventListener('click', () => {
   $('view-toggle').setAttribute('aria-label', label);
   $('view-toggle').setAttribute('aria-pressed', Boolean(overhead));
 });
-$('expand').addEventListener('click', async () => {
+bindActionButton($('expand'), async () => {
   if (document.fullscreenElement) await document.exitFullscreen();
   else if (course.classList.contains('expanded')) course.classList.remove('expanded');
   else {

@@ -1,3 +1,44 @@
+// Some browsers only synthesize a click for the first finger on the screen.
+// Keep normal button activation, and handle a second finger's tap on release.
+export function bindActionButton(button, activate) {
+  const secondary = new Set();
+  let handledRelease = null;
+  button.addEventListener('pointerdown', event => {
+    handledRelease = null;
+    if (event.pointerType !== 'touch' || event.isPrimary || event.button !== 0 || button.disabled) return;
+    secondary.add(event.pointerId);
+    button.setPointerCapture(event.pointerId);
+  });
+  button.addEventListener('pointerup', event => {
+    handledRelease = null;
+    if (!secondary.delete(event.pointerId)) return;
+    handledRelease = event;
+    const hit = button.ownerDocument.elementFromPoint(event.clientX, event.clientY);
+    if (!button.disabled && button.contains(hit)) activate(event);
+  });
+  button.addEventListener('pointercancel', event => {
+    if (secondary.delete(event.pointerId)) handledRelease = event;
+  });
+  button.addEventListener('lostpointercapture', event => {
+    if (event.target === button) secondary.delete(event.pointerId);
+  });
+  button.addEventListener('click', event => {
+    if (handledRelease) {
+      // Older browsers expose a MouseEvent here, without pointer identity.
+      const duplicate = event.pointerType
+        ? event.pointerType === 'touch' && event.pointerId === handledRelease.pointerId
+        : event.detail > 0 && Math.abs(event.timeStamp - handledRelease.timeStamp) < 650 &&
+          Math.abs(event.clientX - handledRelease.clientX) <= 1 &&
+          Math.abs(event.clientY - handledRelease.clientY) <= 1;
+      if (duplicate) {
+        handledRelease = null;
+        return;
+      }
+    }
+    if (!button.disabled) activate(event);
+  });
+}
+
 export function bindTouchControls(root, { tap, onGasRelease }) {
   const steering = root.querySelector('#touch-steering');
   const pedal = root.querySelector('#touch-pedal');
