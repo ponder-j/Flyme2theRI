@@ -1,0 +1,21 @@
+{
+  "name": "fly-me-to-the-ri",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 127.0.0.1",
+    "test": "node --test",
+    "build": "vite build"
+  },
+  "dependencies": {
+    "@fontsource/barlow-condensed": "^5.2.0",
+    "@fontsource/space-mono": "^5.2.0",
+    "lucide-static": "^0.563.0",
+    "three": "^0.181.0"
+  },
+  "devDependencies": {
+    "vite": "^7.2.0",
+    "vite-plugin-singlefile": "^2.3.0"
+  }
+}
