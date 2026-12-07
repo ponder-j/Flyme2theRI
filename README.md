@@ -28,3 +28,9 @@ npm run dev
 ```
 
 `npm test` 运行关卡测试。`npm run build` 生成可用浏览器离线打开的 `dist/index.html`。推送至 `main` 会触发测试、构建和 GitHub Pages 发布。
+
+## 许可证
+
+本项目的原创代码采用 **0BSD（零条款 BSD 许可证）**，允许使用、修改、商用和再分发，无需保留原创代码的署名或许可声明。[许可证全文](LICENSE)
+
+Three.js 使用 MIT 许可证，其内嵌的 Earcut 使用 ISC 许可证。Lucide 图标使用 ISC 许可证，其中源自 Feather 的部分使用 MIT 许可证。Barlow Condensed 和 Space Mono 字体均使用 SIL Open Font License 1.1。在线游戏和离线 HTML 均内嵌这些第三方组件的版权声明及许可全文。
