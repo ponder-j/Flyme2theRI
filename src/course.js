@@ -63,6 +63,13 @@ export function trailCenterAt(z) {
 export function leftEdgeAt() { return -3.54; }
 export function rightEdgeAt(z) { return trailCenterAt(z) + 0.98; }
 
+function rideableRightEdgeAt(z) {
+  // The gravel keeps its original width. In front of the notice, the grass now
+  // opens up to the remaining north and east shrubs, with room for handlebars.
+  if (z < -1.78) return rightEdgeAt(z);
+  return 8.18 + Math.min(0.42, Math.max(0, z));
+}
+
 export function groundHeightAt(x, z) {
   if (z <= -15.4) return 0.09;
   return z >= -9 && outerCurbDistance(x, z) >= 0 ? 0.24 : 0;
@@ -74,7 +81,7 @@ export function driveableAt(x, z) {
     const distance = outerCurbDistance(x, z);
     if (distance < -2 * ROAD_HALF_WIDTH) return false;
     if (distance <= OUTER_SIDEWALK_WIDTH) return true;
-    return x >= leftEdgeAt(z) && x <= rightEdgeAt(z);
+    return x >= leftEdgeAt(z) && x <= rideableRightEdgeAt(z);
   }
 
   // The inner road and entrance apron also admit U-turns. Leave space for parked vehicles.

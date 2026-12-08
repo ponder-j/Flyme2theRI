@@ -421,15 +421,15 @@ function garden(b, rng) {
     b.bar([x+lean,y+h*.48,z+leanZ],[x+lean+topOffset,y+h*.84,z+leanZ],m*.115,wood,m*.038,7);
     b.add(crowns[(rng()*7)|0],x+lean+topOffset,y+h*.84,z+leanZ,h*.195,h*.20,h*.202,palette[3],0,offset);
   }
-  function shrub(x,z,r,ground=.24,tint='#6d8650') {
-    b.add(crowns[(rng()*7)|0],x,ground+r*.57,z,r*1.02,r*.66,r,tint,0,rng()*TAU);
-  }
   return {
     tree(x,z,h,palette,ground=.24) {
       b.prop(x,z,.20*h/6,.20*h/6,ground,()=>tree(x,z,h,palette,ground));
     },
-    shrub(x,z,r,ground=.24,tint) {
-      b.prop(x,z,r*.82,r*.82,ground,()=>shrub(x,z,r,ground,tint));
+    shrub(x,z,r,ground=.24,tint='#6d8650',planted=true) {
+      // Reserve the same seeded variation even for an empty planting slot.
+      const crown=crowns[(rng()*7)|0], yaw=rng()*TAU;
+      if(planted) b.prop(x,z,r*.82,r*.82,ground,()=>
+        b.add(crown,x,ground+r*.57,z,r*1.02,r*.66,r,tint,0,yaw));
     },
     shadow
   };
@@ -722,10 +722,10 @@ function woodland(b,plants,rng) {
   function clearanceAt(x,z) {
     return outerCurbDistance(x,z)-OUTER_SIDEWALK_WIDTH;
   }
-  function plantShrub(x,z,radius) {
+  function plantShrub(x,z,radius,planted=true) {
     // Clip the whole crown against both carriageways, including the curved sidewalk.
     const fit=Math.min(radius,(z+8.95)*.94,clearanceAt(x,z)*.92);
-    if(fit>.23) plants.shrub(x,z,fit,.24,pick());
+    if(fit>.23) plants.shrub(x,z,fit,.24,pick(),planted);
   }
   // The shoulder at the west edge of the bricks is solid thicket all the way to the curb.
   // Keep the tops lower beside the scanner so the moving lamp is visible over the leaves.
@@ -744,10 +744,11 @@ function woodland(b,plants,rng) {
   for(const [x,z,h,k] of [[-8.34,3.7,5.2,1],[-20.7,7.2,6.2,4],[-22.8,-3.0,6.15,1],[-26.0,1.6,5.85,2],[-23.6,14.0,6.47,0]]) plants.tree(x,z,h,k);
   // Scattered bushes merge into a continuous bank on the far (east) side of the trail.
   for(let row=0;row<7;row++) {
-    for(let z=-8.22+(row%2)*.58;z<4.42;z+=1.64) {
+    for(let slot=0,z=-8.22+(row%2)*.58;z<4.42;z+=1.64,slot++) {
       const r=.77+rng()*.41;
       const x=rightEdgeAt(z)+.36+r+row*1.83+(rng()*.16);
-      plantShrub(x,z+(rng()-.5)*.36,r);
+      const trailOpening=row===0 && (slot===4 || slot===5);
+      plantShrub(x,z+(rng()-.5)*.36,r,!trailOpening);
     }
   }
   for(const [x,z,h,k] of [[9.0,-7.0,5.5,3],[10.9,-2.63,3.35,1],[12.7,-5.4,5.83,1],[14.8,-1.9,4.70,2],[16.6,-6.31,6.2,3],[19.4,-2.8,5.6,0],[22,-5.2,6.1,1],[25.7,-2.9,6.04,2],[28.4,-5.2,5.4,3]]) {

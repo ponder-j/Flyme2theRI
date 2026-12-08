@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ARC_LENGTH, ROAD_HALF_WIDTH, START, crossingPoint, curbZAt, groundHeightAt, roadPose } from '../src/course.js';
+import { ARC_LENGTH, ROAD_HALF_WIDTH, START, crossingPoint, curbZAt, driveableAt, groundHeightAt, roadPose } from '../src/course.js';
 import { BARRIER_MAX_HP, createGame } from '../src/game.js';
 
 test('the incoming avenue and spawn point face the central gap, clear of the crossing', () => {
@@ -82,7 +82,7 @@ function distancePastCurb({ x, z }) {
   return (x - curb.x) * outward.x + (z - curb.z) * outward.z;
 }
 
-test('a fast bicycle mounts the outer sidewalk but stops at the hedge behind it', () => {
+test('a fast bicycle rides over the sidewalk into the open grass before the remaining hedge', () => {
   const game = atCrosswalk('bike', 25);
   const s = game.state;
   game.update(.1);
@@ -92,15 +92,32 @@ test('a fast bicycle mounts the outer sidewalk but stops at the hedge behind it'
   assert.ok(groundHeightAt(s.x, s.z) > groundHeightAt(road.x, road.z) + .15);
   assert.ok(s.y >= groundHeightAt(s.x, s.z));
 
+  while (s.elapsed < 1 && s.z > -0.8) game.update(1 / 60);
+  assert.ok(s.z <= -0.8 && s.speed > 0, 'the grass beyond the pavers must admit the rider');
+  assert.equal(s.onGrass, true);
   for (let i = 0; i < 60; i++) game.update(1 / 60);
   const stoppedAt = distancePastCurb(s);
-  assert.ok(stoppedAt > 1 && stoppedAt < 2, 'the hedge bounds the far side of the sidewalk');
+  assert.ok(s.z < -1.6 && s.z > -2.2, 'the next shrub still bounds the clearing');
+  assert.equal(s.blockedBy === 'curb', false);
   for (let i = 0; i < 60; i++) {
     if (i % 6 === 0) game.tap();
     game.update(1 / 60);
   }
   assert.ok(Math.abs(distancePastCurb(s) - stoppedAt) < .01);
   assert.equal(s.speed, 0);
+});
+
+test('the cleared grass joins the gravel trail without opening the adjacent thickets', () => {
+  const game = atCrosswalk('scooter', 15);
+  game.update(1 / 60);
+  assert.equal(game.togglePush(), true);
+  for (const point of [
+    crossingPoint(0, -0.85),
+    { x: 7.65, z: 0.13 }, { x: 7.59, z: -1.59 }, { x: 5.35, z: -1.45 },
+  ]) pushTo(game, point);
+  assert.equal(game.state.blockedBy, null);
+  assert.equal(driveableAt(7.64, -3.12), false);
+  assert.equal(driveableAt(9.43, -0.99), false);
 });
 
 test('a bicycle below 20 km/h collides with the outer curb', () => {
