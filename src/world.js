@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
-import { ARC_LENGTH, ROAD_HALF_WIDTH, SIGN, crossingPoint, curbZAt, roadPose, rightEdgeAt, trailCenterAt } from './course.js';
+import { ARC_LENGTH, COURSE_CARS, OUTER_SIDEWALK_WIDTH, ROAD_HALF_WIDTH, SIGN, crossingPoint, curbZAt, outerCurbDistance, roadPose, rightEdgeAt, trailCenterAt } from './course.js';
+import { createCrushing } from './crushing.js';
 
 const TAU = Math.PI * 2;
 const X = new THREE.Vector3(0, 1, 0);
@@ -24,14 +25,29 @@ function seeded(seed) {
 }
 
 // All permanent scenery shares a handful of draw calls, including its small details.
-function batch(parent) {
+function batch(parent, crushing) {
   const buckets = new Map();
+  let owner = null;
+  let placement = null;
+  function placed(matrix,build) {
+    const previous=placement;
+    placement=matrix;
+    try { build(); } finally { placement=previous; }
+  }
+  function prop(x,z,hw,hd,floor,build,extraBox) {
+    const previous=owner;
+    owner=crushing.prop(x,z,hw,hd,floor,extraBox);
+    const record=owner;
+    try { build(); } finally { owner=previous; }
+    return record;
+  }
   const solid = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
   function add(geometry, x, y, z, sx, sy, sz, tint, rx = 0, ry = 0, rz = 0, material = solid) {
     const g = geometry.index ? geometry.toNonIndexed() : geometry.clone();
     g.clearGroups();
     if (!g.getAttribute('uv')) g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(g.getAttribute('position').count * 2), 2));
     transform.compose(origin.set(x, y, z), spin.setFromEuler(euler.set(rx, ry, rz)), size.set(sx, sy, sz));
+    if(placement) transform.premultiply(placement);
     g.applyMatrix4(transform);
     color.set(tint);
     const count = g.getAttribute('position').count;
@@ -43,6 +59,7 @@ function batch(parent) {
       colors[i * 3 + 2] = color.b * (previous ? previous.getZ(i) : 1);
     }
     g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
+    g.userData.owner=owner;
     if (!buckets.has(material)) buckets.set(material, []);
     buckets.get(material).push(g);
   }
@@ -71,10 +88,11 @@ function batch(parent) {
       mesh.castShadow = !material.transparent;
       mesh.receiveShadow = !material.transparent;
       parent.add(mesh);
+      crushing?.register(mesh,pieces.map(g=>({owner:g.userData.owner,count:g.attributes.position.count})));
     }
     buckets.clear();
   }
-  return { add, box, cylinder, bar, flush };
+  return { add, box, cylinder, bar, prop, placed, flush, crushing };
 }
 
 function makeCanvas(w, h) {
@@ -138,16 +156,16 @@ function landscapeTexture(grass) {
   return mapFor(canvas);
 }
 
-function groundTile(root, texture, x, y, z, w, d, tileSize) {
+function groundTile(root, crushing, texture, x, y, z, w, d, tileSize) {
   const t = texture.clone();
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.repeat.set(w / tileSize, d / tileSize);
   t.needsUpdate = true;
-  const floor = new THREE.Mesh(new THREE.PlaneGeometry(w, d), new THREE.MeshStandardMaterial({ map: t, roughness: .97 }));
-  floor.rotation.x = -Math.PI / 2;
-  floor.position.set(x, y, z);
+  const geometry = new THREE.PlaneGeometry(w,d).rotateX(-Math.PI/2).translate(x,y,z);
+  const floor = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ map: t, roughness: .97 }));
   floor.receiveShadow = true;
   root.add(floor);
+  crushing.register(floor);
 }
 
 function lettering(b, x, y, z, width, height, draw, angle = 0) {
@@ -406,7 +424,15 @@ function garden(b, rng) {
   function shrub(x,z,r,ground=.24,tint='#6d8650') {
     b.add(crowns[(rng()*7)|0],x,ground+r*.57,z,r*1.02,r*.66,r,tint,0,rng()*TAU);
   }
-  return {tree,shrub,shadow};
+  return {
+    tree(x,z,h,palette,ground=.24) {
+      b.prop(x,z,.20*h/6,.20*h/6,ground,()=>tree(x,z,h,palette,ground));
+    },
+    shrub(x,z,r,ground=.24,tint) {
+      b.prop(x,z,r*.82,r*.82,ground,()=>shrub(x,z,r,ground,tint));
+    },
+    shadow
+  };
 }
 
 function parkedCar(b,x,z,paint,garden,reverse = false) {
@@ -438,11 +464,62 @@ function parkedCar(b,x,z,paint,garden,reverse = false) {
       const rim=new THREE.CylinderGeometry(.184,.184,.04,9);
       b.add(rim,cx(wx),.349,z+side*.825,1,1,1,'#b0b7aa',Math.PI/2);
     }
-    b.box(cx(1.925),.72,z+side*.52,.095,.14,.3,'#e5dcb2');
-    b.box(cx(-1.916),.77,z+side*.50,.095,.17,.33,'#ad584e');
+    b.box(cx(2.023),.698,z+side*.508,.041,.154,.351,'#505a58');
+    b.box(cx(2.048),.71,z+side*.515,.015,.094,.274,'#eadfc1');
+    b.box(cx(-1.963),.77,z+side*.50,.061,.17,.33,'#9b493e');
+    b.box(cx(-1.997),.794,z+side*.52,.015,.068,.21,'#df7a5a');
   }
-  b.box(cx(1.962),.5,z,.065,.13,.61,'#505e58');
-  b.box(cx(-1.923),.54,z,.06,.14,.45,'#d8cead');
+  b.box(cx(2.027),.56,z,.044,.14,.75,'#445253');
+  b.box(cx(2.054),.55,z,.014,.093,.33,'#c6d3ca');
+  b.box(cx(-1.964),.54,z,.06,.14,.45,'#d8cead');
+}
+
+function scrapedPanel(b,sideBit) {
+  const material=new THREE.MeshStandardMaterial({vertexColors:true,side:THREE.DoubleSide,roughness:.84});
+  material.name='Scraped car panel '+sideBit;
+  material.visible=false;
+  // At the side there is exposed primer across the door; at either end the gouge
+  // wraps across the bumper and onto the bonnet or hatch, visible from above.
+  function tear(points,tint) {
+    const positions=[];
+    for(let i=1;i<points.length-1;i++) positions.push(...points[0],...points[i],...points[i+1]);
+    const g=new THREE.BufferGeometry();
+    g.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+    g.computeVertexNormals();
+    b.add(g,0,0,0,1,1,1,tint,0,0,0,material);
+    g.dispose();
+  }
+  if(sideBit<=2) {
+    const sign=sideBit===1?1:-1;
+    const strip=(v,d,tint)=>tear(v.map(([x,y])=>[x,y,sign*(.795+d)]),tint);
+    strip([[-.90,.73],[-.42,.81],[-.09,.74],[.72,.76],[.44,.65],[-.14,.62],[-.44,.67]],.008,'#4a5759');
+    strip([[-.81,.746],[-.39,.786],[-.10,.717],[.48,.72],[.14,.672],[-.22,.675]],.012,'#e2ddc9');
+    strip([[-.57,.58],[-.13,.59],[.29,.55],[-.07,.554]],.010,'#d1cfb9');
+  } else {
+    const front=sideBit===4;
+    const face=front?2.044:-1.970;
+    const strip=(v,tint)=>tear(v.map(([z,y])=>[face,y,z]),tint);
+    strip([[-.67,.64],[-.38,.72],[-.15,.68],[.42,.65],[.24,.54],[-.29,.565]],'#485358');
+    const onLid=(points,tint,lift)=>tear(points.map(([x,z])=>[x,
+      front ? .944+(.89-x)*.094+.077+lift : 1.085+(x+1.45)*.25+.08+lift,z]),tint);
+    const lidX=front?1.16:-1.72;
+    onLid([[lidX,-.59],[lidX+.17,-.46],[lidX+.21,-.12],[lidX+.30,.39],[lidX+.15,.13]],'#536068',.006);
+    onLid([[lidX+.035,-.54],[lidX+.125,-.45],[lidX+.20,-.10],[lidX+.22,.18]],'#e5e2cf',.01);
+  }
+  return material;
+}
+
+function parkedCourseCar(b,spec,plants) {
+  const {x,z,width,depth,color:paint}=spec;
+  // The original car is modelled along +X. Rotate its nose towards the incoming rider (+Z).
+  const matrix=new THREE.Matrix4().compose(new THREE.Vector3(x,.246,z),
+    new THREE.Quaternion().setFromAxisAngle(X,-Math.PI/2),new THREE.Vector3(depth/4.065,.90,width/1.95));
+  const panels=[];
+  b.prop(x,z,width/2,depth/2,.246,()=>b.placed(matrix,()=>{
+    parkedCar(b,0,0,paint,plants);
+    for(const bit of [1,2,4,8]) panels.push(scrapedPanel(b,bit));
+  }));
+  return panels;
 }
 
 function cycle(b,x,z,tint,flip) {
@@ -474,6 +551,9 @@ function bench(b,x,z) {
 }
 
 function lamp(b,x,z,y=.24) {
+  b.prop(x,z,.27,.27,y,()=>buildLamp(b,x,z,y));
+}
+function buildLamp(b,x,z,y) {
   b.cylinder(x,y+.13,z,.22,.27,.26,'#465954',9);
   b.cylinder(x,y+2.1,z,.069,.11,4.03,iron,9);
   b.bar([x,y+4.08,z],[x+.32,y+4.34,z],.07,iron,.058);
@@ -517,6 +597,10 @@ function makeTrailSign(root) {
 
 function distantBuildings(b) {
   for(const [x,z,w,d,h] of [[-27,-42,13,10,6.3],[20,-49,21,12,8.4],[41,-26,14,11,5.4],[-46,-21,12,10,7.5]]) {
+    b.prop(x,z,w/2,d/2,-.07,()=>distantBuilding(b,x,z,w,d,h));
+  }
+}
+function distantBuilding(b,x,z,w,d,h) {
     b.box(x,h/2,z,w,h,d,'#c4c9b8');
     b.box(x,h+.08,z,w+.46,.25,d+.45,'#d8dbca');
     b.box(x,h+.25,z,w-.24,.14,d-.24,'#99aa9b');
@@ -526,7 +610,6 @@ function distantBuildings(b) {
       b.box(wx,y,z+d/2+.04,1.17,1.45,.11,'#668381');
       b.box(wx,y-.73,z+d/2+.07,1.35,.10,.22,'#d9dbc8');
     }
-  }
 }
 
 function roadEdge(s, offset) {
@@ -567,7 +650,7 @@ function avenue(b,plants,rng,textures) {
   const last=outer.at(-1), first=outer[0];
   patchOfLand(b,[...outer,{x:last.x,z:-9},{x:-88,z:-9},{x:-88,z:first.z}],.238,'#ffffff',textures.turf,4.45);
   roadRibbon(b,from,to,-edge,edge,.003,'#ffffff',textures.asphalt,3.4);
-  roadRibbon(b,from,to,edge,edge+1.55,.24,'#ffffff',textures.brick,4.16);
+  roadRibbon(b,from,to,edge,edge+OUTER_SIDEWALK_WIDTH,.24,'#ffffff',textures.brick,4.16);
   roadRibbon(b,from,to,-edge-1.9,-edge,.12,'#ffffff',textures.tile,4.8);
   for(const n of [-edge+.43,edge-.43]) roadRibbon(b,from,to,n-.045,n+.045,.014,'#e7e5cf');
   const crossing=crossingPoint(0,ROAD_HALF_WIDTH);
@@ -599,7 +682,7 @@ function avenue(b,plants,rng,textures) {
       const h=5.25+(rng()*.85)+(side>0?.62:0);
       plants.tree(p.x,p.z,h,[1,2,0,1,4,2][count%6],side>0?.24:-.065);
       if(count%3===0) {
-        const post=roadEdge(s+2.40,side*(edge+.94));
+        const post=roadEdge(s+2.40,side>0 ? edge+OUTER_SIDEWALK_WIDTH+.45 : -edge-.94);
         lamp(b,post.x,post.z,side>0?.24:.12);
       }
       count++;
@@ -636,11 +719,8 @@ function annex(b) {
 function woodland(b,plants,rng) {
   const green=['#58805b','#668856','#6e905a','#809762','#678f63','#73945d'];
   const pick=()=>green[Math.floor(rng()*green.length)];
-  const street=samples(-63,ARC_LENGTH+80,.5,s=>roadPose(s));
   function clearanceAt(x,z) {
-    let distanceSq=Infinity;
-    for(const p of street) distanceSq=Math.min(distanceSq,(x-p.x)**2+(z-p.z)**2);
-    return Math.sqrt(distanceSq)-ROAD_HALF_WIDTH-1.55;
+    return outerCurbDistance(x,z)-OUTER_SIDEWALK_WIDTH;
   }
   function plantShrub(x,z,radius) {
     // Clip the whole crown against both carriageways, including the curved sidewalk.
@@ -692,8 +772,8 @@ function grounds(root,b,plants,rng) {
   avenue(b,plants,rng,textures);
   b.box(0,-.06,-12.2,179,.12,6.4,'#5f6d72');
   b.box(0,-.004,-18.35,179,.18,5.9,'#cabca1');
-  groundTile(root,asphalt,0,.003,-12.2,120,6.4,3.40);
-  groundTile(root,tile,0,.092,-18.35,101,5.9,4.8);
+  groundTile(root,b.crushing,asphalt,0,.003,-12.2,120,6.4,3.40);
+  groundTile(root,b.crushing,tile,0,.092,-18.35,101,5.9,4.8);
   const brickFace=samples(-3.9,3.9,.28,x=>({x,z:curbZAt(x)}));
   patchOfLand(b,[...brickFace,{x:3.9,z:-9},{x:-3.9,z:-9}],.246,'#ffffff',textures.brick,4.16);
   // This dirt strip occupies the same narrow corridor as the playable trail.
@@ -763,7 +843,7 @@ function grounds(root,b,plants,rng) {
     b.add(leaf,x,.242,z,.09+rng()*.13,.055+rng()*.08,1,c,-Math.PI/2,0,rng()*TAU);
   }
   woodland(b,plants,rng);
-  annex(b);
+  b.prop(-15.8,-2.8,4.98,3.38,.238,()=>annex(b));
   for(const [x,z,h,k] of [[-19,-22,7.1,3],[20,-22,6.5,1],[27,-18.8,7.9,1],[-27,-18.8,7.3,2],[-21,-34.5,8.4,2],[21,-36.8,8.8,3],[-29,-30.5,7.9,1],[-33,-29,8.1,3],[31,-36,8.0,2]]) plants.tree(x,z,h,k,0);
   for(let i=0;i<14;i++){
     const x=-49+i*7.1+(rng()-.5)*2.3,z=-49-rng()*3.9;
@@ -833,28 +913,43 @@ export function createWorld(scene) {
   root.name='Research institute campus';
   scene.add(root);
   const rng=seeded(7193);
-  const b=batch(root);
+  const crushing=createCrushing(root);
+  const b=batch(root,crushing);
   const plants=garden(b,rng);
   grounds(root,b,plants,rng);
-  institute(b);
+  b.prop(0,-30.4,17.7,5.17,.01,()=>institute(b),[0,-23.32,9.3,3.74]);
   distantBuildings(b);
-  campusSigns(b);
-  parkedCar(b,-14.5,-14.0,'#617b82',plants,true);
-  parkedCar(b,-19.4,-14.0,'#b3b9a8',plants,false);
-  parkedCar(b,13.5,-14.0,'#b86350',plants,false);
-  parkedCar(b,18.4,-14.0,'#e4d9b8',plants,true);
+  b.prop(-11.2,-16.8,2.48,.40,.09,()=>campusSigns(b));
+  const carPanels=COURSE_CARS.map(car=>parkedCourseCar(b,car,plants));
+  const previousScuffs=COURSE_CARS.map(()=>0);
+  function setCarScuffs(masks) {
+    for(let i=0;i<carPanels.length;i++) {
+      const mask=masks[i]??0;
+      if(mask===previousScuffs[i])continue;
+      carPanels[i].forEach((material,k)=>crushing.setMaterialVisible(material,Boolean(mask & (1<<k))));
+      previousScuffs[i]=mask;
+    }
+  }
+  for(const [x,paint,reverse] of [[-14.5,'#617b82',true],[-19.4,'#b3b9a8',false],[13.5,'#b86350',false],[18.4,'#e4d9b8',true]]) {
+    b.prop(x,-14.0,2.02,.82,0,()=>parkedCar(b,x,-14.0,paint,plants,reverse));
+  }
   for(let i=0;i<5;i++){
     const x=10.4+i*.64;
-    cycle(b,x,-18.05+(i%2)*.5,['#799d88','#be994d','#425f62','#b66f54','#709aa7'][i],!!(i%2));
+    const z=-18.05+(i%2)*.5;
+    b.prop(x,z,.81,.19,.09,()=>cycle(b,x,z,['#799d88','#be994d','#425f62','#b66f54','#709aa7'][i],!!(i%2)));
   }
-  b.box(11.6,.34,-18.29,3.9,.075,.09,iron);
-  for(const x of [9.85,13.35]) b.cylinder(x,.24,-18.29,.046,.046,.37,iron,7);
-  bench(b,-14.7,-17.8);bench(b,15.6,-17.8);
+  b.prop(11.6,-18.29,1.95,.09,.09,()=>{
+    b.box(11.6,.34,-18.29,3.9,.075,.09,iron);
+    for(const x of [9.85,13.35]) b.cylinder(x,.24,-18.29,.046,.046,.37,iron,7);
+  });
+  for(const x of [-14.7,15.6]) b.prop(x,-17.8,1.16,.36,.09,()=>bench(b,x,-17.8));
   for(const [x,z,y] of [[-13.4,-16.2,.09],[10.0,-16.35,.09],[31.8,-16.3,.09],[-30.7,-16.3,.09]]) lamp(b,x,z,y);
-  b.cylinder(-5,.31,-4.8,.29,.34,.14,'#b5b4a2',10);
-  b.cylinder(-5,1.56,-4.8,.076,.108,2.52,'#d5d4c0',10);
-  b.cylinder(-5,.74,-4.8,.115,.117,.23,'#b8a15e',10);
-  b.cylinder(-5,2.88,-4.8,.20,.15,.22,'#576961',10);
+  const scannerBody=b.prop(-5,-4.8,.34,.34,.24,()=>{
+    b.cylinder(-5,.31,-4.8,.29,.34,.14,'#b5b4a2',10);
+    b.cylinder(-5,1.56,-4.8,.076,.108,2.52,'#d5d4c0',10);
+    b.cylinder(-5,.74,-4.8,.115,.117,.23,'#b8a15e',10);
+    b.cylinder(-5,2.88,-4.8,.20,.15,.22,'#576961',10);
+  });
   b.flush();
   const scanner=new THREE.Group();
   scanner.name='Arcade scanner';
@@ -867,5 +962,8 @@ export function createWorld(scene) {
   head.add(new THREE.CylinderGeometry(.083,.083,.077,12),0,0,.634,1,1,1,'#80c5b3',Math.PI/2);
   head.box(.157,.06,.622,.036,.034,.02,'#d8c75a');
   head.flush();
-  return { barriers: [-3,-2,-1,0,1,2,3].map(x=>makeBarrier(root,x)), scanner, sign:makeTrailSign(root) };
+  crushing.setScanner(scannerBody,scanner);
+  return { barriers: [-3,-2,-1,0,1,2,3].map(x=>makeBarrier(root,x)), scanner, sign:makeTrailSign(root),
+    crushAt:crushing.crushAt,resetCrushing:crushing.resetCrushing,rollerGroundAt:crushing.rollerGroundAt,
+    registerGroundMark:crushing.register,setCarScuffs };
 }

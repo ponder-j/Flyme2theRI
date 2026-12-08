@@ -1,7 +1,13 @@
 // Shared plan of the playable junction. Coordinates are metres, with the institute to the north (-Z).
 export const CURB_SPEED = 20;
 export const ROAD_HALF_WIDTH = 6.5;
+export const OUTER_SIDEWALK_WIDTH = 1.55;
 export const SIGN = Object.freeze({ x: 4.78, z: -2.65, width: 1.52, depth: 0.32, height: 1.55 });
+// The two compact cars face along the brick path, just beyond the stone row.
+export const COURSE_CARS = Object.freeze([
+  { x: -2.0, z: -5.65, width: 1.52, depth: 3.50, color: '#548599' },
+  { x: 2.05, z: -5.95, width: 1.52, depth: 3.50, color: '#c36849' },
+]);
 
 // Sight line from the avenue runs between the two centre bollards at x=0 and x=1.
 const avenueX = 0.5;
@@ -31,6 +37,12 @@ export function curbZAt(x) {
   return bendZ - Math.sqrt(Math.max(0, outerRadius ** 2 - dx ** 2));
 }
 
+// The outside curb is a quarter-circle joined to two straight arms.
+// Distance is positive on the raised bank and measured perpendicular to the curb.
+export function outerCurbDistance(x, z) {
+  return Math.hypot(Math.max(0, bendX - x), Math.max(0, bendZ - z)) - outerRadius;
+}
+
 // The pedestrian crossing is on the exit of the bend, separate from the riding line.
 const crossing = roadPose(ARC_LENGTH * 0.85);
 
@@ -53,22 +65,17 @@ export function rightEdgeAt(z) { return trailCenterAt(z) + 0.98; }
 
 export function groundHeightAt(x, z) {
   if (z <= -15.4) return 0.09;
-  return z >= -9 && z <= curbZAt(x) ? 0.24 : 0;
-}
-
-function onAvenue(x, z) {
-  const dx = x - bendX;
-  const dz = z - bendZ;
-  const onIncoming = z >= bendZ && Math.abs(dx + radius) <= ROAD_HALF_WIDTH;
-  const onOutgoing = x >= bendX && Math.abs(dz + radius) <= ROAD_HALF_WIDTH;
-  return onIncoming || onOutgoing ||
-    (dx <= 0 && dz <= 0 && Math.abs(Math.hypot(dx, dz) - radius) <= ROAD_HALF_WIDTH + 0.002);
+  return z >= -9 && outerCurbDistance(x, z) >= 0 ? 0.24 : 0;
 }
 
 export function driveableAt(x, z) {
   if (z > 41 || z < -19.6 || x < -27 || x > 33) return false;
-  if (onAvenue(x, z)) return true;
-  if (z >= -9) return z <= curbZAt(x) && x >= leftEdgeAt(z) && x <= rightEdgeAt(z);
+  if (z >= -9) {
+    const distance = outerCurbDistance(x, z);
+    if (distance < -2 * ROAD_HALF_WIDTH) return false;
+    if (distance <= OUTER_SIDEWALK_WIDTH) return true;
+    return x >= leftEdgeAt(z) && x <= rightEdgeAt(z);
+  }
 
   // The inner road and entrance apron also admit U-turns. Leave space for parked vehicles.
   if (z < -13 && z > -15.2 && [-19.4, -14.5, 13.5, 18.4].some(carX => Math.abs(x - carX) < 2.5)) return false;

@@ -1,6 +1,9 @@
 import * as THREE from 'three';
 import { createWorld } from './world.js';
 import { createVehicle } from './vehicles.js';
+import { createRoller } from './roller.js';
+import { createCampusLighting } from './lighting.js';
+import { drumFootprint, drumHits } from './crushing.js';
 import { SCAN, BARRIER_MAX_HP, SIGN_MAX_HP } from './game.js';
 import { START, SIGN, crossingPoint, groundHeightAt } from './course.js';
 
@@ -9,8 +12,9 @@ const sunWhite = '#fffaf6';
 const dark = '#283730';
 const paper = '#f2f0d9';
 const lime = '#d5ef64';
+const makeVehicle=(kind,options)=>kind==='roller'?createRoller(options):createVehicle(kind,options);
 
-function paintedMarkers(scene) {
+function paintedMarkers(scene, world) {
   const coords = [], paint = [];
   function quad(ax, az, bx, bz, cx, cz, dx, dz, y, tint) {
     const rgb = new THREE.Color(tint);
@@ -41,7 +45,9 @@ function paintedMarkers(scene) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position',new THREE.Float32BufferAttribute(coords,3));
   g.setAttribute('color',new THREE.Float32BufferAttribute(paint,3));
-  scene.add(new THREE.Mesh(g,new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide})));
+  const markings = new THREE.Mesh(g,new THREE.MeshBasicMaterial({vertexColors:true,side:THREE.DoubleSide}));
+  scene.add(markings);
+  world.registerGroundMark(markings);
 
   const flag = document.createElement('canvas');
   flag.width=128; flag.height=80;
@@ -55,19 +61,23 @@ function paintedMarkers(scene) {
   const flagMat = new THREE.MeshStandardMaterial({map:cloth,side:THREE.DoubleSide,roughness:.95});
   const poleMat = new THREE.MeshStandardMaterial({color:dark});
   const footMat = new THREE.MeshStandardMaterial({color:'#e7e2cb'});
+  const gates = [];
   for (const s of [-1,1]) {
+    const gate = new THREE.Group();
+    gate.position.set(s*4.58,0,-18.08);scene.add(gate);gates.push(gate);
     const pole = new THREE.Mesh(new THREE.CylinderGeometry(.052,.069,2.37,7),poleMat);
-    pole.position.set(s*4.58,1.27,-18.08);
-    pole.castShadow=true;scene.add(pole);
+    pole.position.y=1.27;
+    pole.castShadow=true;gate.add(pole);
     const base = new THREE.Mesh(new THREE.CylinderGeometry(.17,.26,.19,8),footMat);
-    base.position.set(s*4.58,.17,-18.08);base.castShadow=true;scene.add(base);
+    base.position.y=.17;base.castShadow=true;gate.add(base);
     const flagMesh = new THREE.Mesh(new THREE.PlaneGeometry(1.08,.69,4,1),flagMat);
-    flagMesh.position.set(s*5.1,2.09,-18.08);
+    flagMesh.position.set(s*.52,2.09,0);
     const pos=flagMesh.geometry.attributes.position;
     for(let i=0;i<pos.count;i++) pos.setZ(i,.1*Math.sin((pos.getX(i)*s+.54)*6));
     flagMesh.geometry.computeVertexNormals();
-    flagMesh.castShadow=true;scene.add(flagMesh);
+    flagMesh.castShadow=true;gate.add(flagMesh);
   }
+  return gates;
 }
 
 function scannerField(scene) {
@@ -111,7 +121,10 @@ function scannerField(scene) {
     mesh.rotation.x=-Math.PI/2;mesh.position.set(SCAN.x,y,(hi+lo)*.5);
     mesh.renderOrder=2;scene.add(mesh);
   }
-  return angle=>uniforms.direction.value.set(Math.cos(angle),Math.sin(angle));
+  return (angle, enabled) => {
+    mat.visible = enabled;
+    uniforms.direction.value.set(Math.cos(angle),Math.sin(angle));
+  };
 }
 
 function contactShadow(scene) {
@@ -149,14 +162,21 @@ function drawGarage(renderer) {
   const camera=new THREE.OrthographicCamera(-1.16,1.16,1.16*h/w,-1.16*h/w,.1,20);
   renderer.setPixelRatio(1);renderer.setSize(w,h,false);
   renderer.setClearColor(0,0);
-  for (const kind of ['bike','scooter']) {
+  for (const kind of ['bike','scooter','roller']) {
     const dest=document.getElementById(kind+'-art');
     if(!dest) continue;
-    const {group}=createVehicle(kind,{rider:false});
+    const {group}=makeVehicle(kind,{rider:false});
     studio.add(group);
     const offset=kind==='bike'?.53:.58;
     camera.position.set(4,1.65,-1.72);
     camera.lookAt(0,offset,0);
+    if(kind==='roller') {
+      const bounds=new THREE.Box3().setFromObject(group,true);
+      const mid=bounds.getCenter(new THREE.Vector3()),size=bounds.getSize(new THREE.Vector3());
+      const half=Math.max((size.x*.42+size.z*.92)*.55,(size.y+size.z*.15)*.58*w/h);
+      camera.left=-half;camera.right=half;camera.top=half*h/w;camera.bottom=-camera.top;
+      camera.position.set(5,2.6,-2.55).add(mid);camera.lookAt(mid);camera.updateProjectionMatrix();
+    }
     renderer.render(studio,camera);
     const image=new Image();image.alt='';image.width=w;image.height=h;
     image.src=renderer.domElement.toDataURL('image/png');
@@ -219,7 +239,17 @@ function crackMarks(barriers) {
   });
 }
 
-export function createView({canvas,state,riderTag,finishTag,onReady}) {
+function cameraFrame() {
+  return {position:new THREE.Vector3(),rotation:new THREE.Quaternion(),span:12,focus:71,lens:0};
+}
+
+function blendFrame(out,from,to,t) {
+  out.position.lerpVectors(from.position,to.position,t);
+  out.rotation.slerpQuaternions(from.rotation,to.rotation,t);
+  for(const key of ['span','focus','lens'])out[key]=THREE.MathUtils.lerp(from[key],to[key],t);
+}
+
+export function createView({canvas,state,riderTag,finishTag,onReady,onViewChange,onTimeChange,readClock}) {
   const renderer=new THREE.WebGLRenderer({canvas,antialias:true,alpha:true,powerPreference:'high-performance'});
   renderer.outputColorSpace=THREE.SRGBColorSpace;
   drawGarage(renderer);
@@ -229,40 +259,32 @@ export function createView({canvas,state,riderTag,finishTag,onReady}) {
   renderer.shadowMap.autoUpdate=false;
   renderer.shadowMap.needsUpdate=true;
   const scene=new THREE.Scene();
-  scene.background=new THREE.Color('#cad8bb');
-  const camera=new THREE.OrthographicCamera(-20,20,12,-12,.2,180);
-  scene.add(new THREE.HemisphereLight('#dcefff','#a7afac',1.85));
-  const sunlight=new THREE.DirectionalLight(sunWhite,2.37);
-  sunlight.position.set(-24,42,21);
-  sunlight.target.position.set(0,0,-6);scene.add(sunlight,sunlight.target);
-  sunlight.castShadow=true;
-  const shadow=sunlight.shadow;
-  shadow.mapSize.set(2048,2048);
-  Object.assign(shadow.camera,{left:-38,right:38,top:40,bottom:-40,near:1,far:110});
-  shadow.bias=-.00020;shadow.normalBias=.035;
+  const ortho=new THREE.OrthographicCamera(-20,20,12,-12,.05,210);
+  const perspective=new THREE.PerspectiveCamera(67,1,.05,210);
+  let camera=ortho;
   const world=createWorld(scene);
-  paintedMarkers(scene);
+  const gates = paintedMarkers(scene, world);
   const rotateScan=scannerField(scene), contact=contactShadow(scene), cracks=crackMarks(world.barriers);
   const walkerShadow=contact.clone();
   walkerShadow.scale.set(.72,.45,1);scene.add(walkerShadow);
   const marker=directionMarker(scene);
-  const mapLocator=new THREE.Mesh(new THREE.RingGeometry(1.02,1.19,32).rotateX(-Math.PI/2),
-    new THREE.MeshBasicMaterial({color:lime,transparent:true,opacity:.85,depthWrite:false}));
-  mapLocator.renderOrder=4;scene.add(mapLocator);
   const scratch=new THREE.Line(new THREE.BufferGeometry().setFromPoints(
     [[-.22,1.34],[.04,1.12],[-.025,1.02],[.20,.85],[.14,.81],[.3,.68]]
       .map(([x,y])=>new THREE.Vector3(x,y,.105))),
     new THREE.LineBasicMaterial({color:'#afd1d5'}));
   world.sign.add(scratch);
   const chips=makeChips(scene);
-  const vehicles={bike:createVehicle('bike'),scooter:createVehicle('scooter')};
+  const vehicles={bike:makeVehicle('bike'),scooter:makeVehicle('scooter'),roller:makeVehicle('roller')};
   for(const {group} of Object.values(vehicles)) {
     scene.add(group);
     group.scale.setScalar(1.18);
     group.traverse(o=>{if(o.isMesh)o.castShadow=false;});
   }
+  const lightScene=createCampusLighting({
+    scene,renderer,vehicles,worldRoot:world.scanner.parent,onTimeChange,now:readClock,
+  });
   const shake=Array(7).fill(0);
-  const look=new THREE.Vector3(), nextLook=new THREE.Vector3(), direction=new THREE.Vector3();
+  const nextLook=new THREE.Vector3(), eye=new THREE.Vector3();
   const nextDirection=new THREE.Vector3(), projection=new THREE.Vector3();
   const overviewLook=new THREE.Vector3(), overviewDirection=new THREE.Vector3();
   let overviewHalf=16;
@@ -274,7 +296,11 @@ export function createView({canvas,state,riderTag,finishTag,onReady}) {
     [-3.1,7.9,-23],[5.9,7.9,-23],
     ...[0,13].map(along=>{const p=crossingPoint(1.85,along);return [p.x,0,p.z];}),
   ].map(p=>new THREE.Vector3(...p));
-  let topDown=false, width=1,height=1,halfHeight=16,first=true;
+  const current=cameraFrame(),from=cameraFrame(),target=cameraFrame();
+  const aim=new THREE.Matrix4(), riderRotation=new THREE.Euler(0,0,0,'YXZ'),up=new THREE.Vector3(0,1,0);
+  const reduced=window.matchMedia('(prefers-reduced-motion: reduce)');
+  let mode='preview', width=1,height=1,hasPose=false;
+  let transition=1,walkBlend=0,countdownPending=false;
   let accum=0,dirty=true,signShake=0;
 
   function resize() {
@@ -298,48 +324,103 @@ export function createView({canvas,state,riderTag,finishTag,onReady}) {
     if(!tag)return;
     projection.set(x,y,z).project(camera);
     const tx=(projection.x*.5+.5)*width, ty=(-projection.y*.5+.5)*height;
-    const fits=tx>35 && tx<width-35 && ty>32 && ty<height-4 && !(tx<102&&ty<67);
+    const fits=projection.z>=-1 && projection.z<=1 && tx>35 && tx<width-35 &&
+      ty>32 && ty<height-4 && !(tx<102&&ty<67);
     tag.style.visibility=visible&&fits?'visible':'hidden';
     if(visible&&fits)tag.style.transform='translate('+Math.round(tx)+'px,'+Math.round(ty)+'px) translate(-50%,calc(-100% - 5px))';
   }
-  function cameraPose(dt) {
+  function changeMode(next) {
+    if(mode===next)return mode;
+    blendFrame(from,current,current,0);
+    transition=reduced.matches||!hasPose?1:0;
+    mode=next;dirty=true;onViewChange?.(mode);
+    return mode;
+  }
+
+  function cameraPose(dt,vehicle,heading,steer) {
     const aspect=width/height;
-    const close=state.phase!=='ready'&&!topDown;
-    let targetHalf;
-    if(topDown) {
+    walkBlend=THREE.MathUtils.damp(walkBlend,state.pushing?1:0,12,dt);
+    vehicle.eyePosition(eye,walkBlend);
+    if(mode==='first') {
+      target.position.copy(eye);
+      const narrow=clamp((1.6-aspect)/.8,0,1);
+      const pitch=THREE.MathUtils.degToRad(15-2*narrow);
+      const lean=reduced.matches||state.pushing?0:steer*Math.min(state.speed/16,1)*.019;
+      riderRotation.set(-pitch,heading,lean,'YXZ');target.rotation.setFromEuler(riderRotation);
+      target.focus=5;
+      target.span=target.focus*Math.tan(THREE.MathUtils.degToRad(65+13*narrow)/2);
+      target.lens=1;
+    } else if(mode==='overhead') {
       nextLook.set(START.x*.22,0,(START.z-18)/2);nextDirection.set(.008,1,.06);
-      targetHalf=Math.max((START.z+18)*.5+4.5,(8.5+Math.abs(START.x)*.22)/aspect);
-      if(state.phase!=='ready') {
-        // Keep north fixed, panning only when the rider leaves the central area.
-        const dx=state.x-nextLook.x,dz=state.z-nextLook.z;
-        const safeX=targetHalf*aspect*.64, safeZ=targetHalf*.64;
-        nextLook.x+=dx-clamp(dx,-safeX,safeX);
-        nextLook.z+=dz-clamp(dz,-safeZ,safeZ);
-      }
-    } else if(close) {
-      const heading=state.heading??START.heading;
+      target.span=Math.max((START.z+18)*.5+4.5,(8.5+Math.abs(START.x)*.22)/aspect);
+    } else if(mode==='third') {
       const lead=1.15+Math.min(state.speed,30)*.092;
       nextLook.set(state.x-Math.sin(heading)*lead,1.05,state.z-Math.cos(heading)*lead);
       nextDirection.set(.32,.72,.93);
-      targetHalf=Math.max(7.1,7.75/aspect);
+      target.span=Math.max(7.1,7.75/aspect);
     } else {
       nextLook.copy(overviewLook);nextDirection.copy(overviewDirection);
-      targetHalf=overviewHalf;
+      target.span=overviewHalf;
     }
-    nextDirection.normalize();
-    if(first) {
-      look.copy(nextLook);direction.copy(nextDirection);halfHeight=targetHalf;first=false;
+    if(mode!=='first') {
+      target.position.copy(nextDirection).normalize().multiplyScalar(71).add(nextLook);
+      target.rotation.setFromRotationMatrix(aim.lookAt(target.position,nextLook,up));
+      target.focus=71;target.lens=0;
+    }
+    if(transition<1) {
+      transition=reduced.matches?1:Math.min(1,transition+dt/.86);
+      const t=transition*transition*(3-2*transition);
+      blendFrame(current,from,target,t);
+      // Turn toward the nearer focal point as the camera arrives at the rider.
+      // Weighting by focus distance keeps the road in frame during the descent.
+      current.rotation.slerpQuaternions(from.rotation,target.rotation,t*target.focus/current.focus);
     } else {
-      const ease=1-Math.exp(-4.5*dt);
-      look.lerp(nextLook,ease);direction.lerp(nextDirection,ease).normalize();
-      halfHeight=THREE.MathUtils.lerp(halfHeight,targetHalf,ease);
+      const follow=mode==='third'&&hasPose&&!reduced.matches?1-Math.exp(-4.5*dt):1;
+      blendFrame(current,current,target,follow);
     }
-    camera.position.copy(direction).multiplyScalar(71).add(look);camera.lookAt(look);
-    camera.top=halfHeight;camera.bottom=-halfHeight;camera.right=halfHeight*aspect;camera.left=-camera.right;
-    camera.updateProjectionMatrix();camera.updateMatrixWorld();
+    hasPose=true;
+    if(current.lens<.00001) {
+      camera=ortho;ortho.top=current.span;ortho.bottom=-current.span;
+      ortho.right=current.span*aspect;ortho.left=-ortho.right;ortho.updateProjectionMatrix();
+    } else {
+      camera=perspective;
+      if(current.lens>.99999) {
+        perspective.aspect=aspect;
+        perspective.fov=2*THREE.MathUtils.radToDeg(Math.atan(current.span/current.focus));
+        perspective.updateProjectionMatrix();
+      } else {
+        // Vary the homogeneous W term continuously between an orthographic lens
+        // and a pinhole lens. Both preserve the framed size at the focus distance.
+        const a=1-current.lens,b=current.lens/current.focus,n=camera.near,f=camera.far;
+        const depth=-(2*a+(f+n)*b)/(f-n),offset=depth*n-a-b*n;
+        camera.projectionMatrix.set(1/(current.span*aspect),0,0,0,0,1/current.span,0,0,
+          0,0,depth,offset,0,0,-b,a);
+        camera.projectionMatrixInverse.copy(camera.projectionMatrix).invert();
+      }
+    }
+    camera.position.copy(current.position);camera.quaternion.copy(current.rotation);camera.updateMatrixWorld();
+    lightScene(current.position,current.lens,state);
+    vehicle.showExterior(current.position.distanceToSquared(eye)>6.25);
   }
   function effect(name,data={}) {
     dirty=true;
+    if (name === 'countdown' || (name === 'start' && !countdownPending)) {
+      world.resetCrushing();
+      for (const gate of gates) { gate.scale.y = 1; gate.position.y = 0; }
+      renderer.shadowMap.needsUpdate = true;
+    }
+    if(name==='countdown') {
+      countdownPending=true;
+      changeMode('first');
+    }
+    if(name==='start') {
+      if(!countdownPending)changeMode('first');
+      countdownPending=false;
+    }
+    if(name==='reset') {
+      countdownPending=false;
+      changeMode('preview');
+    }
     if(name==='strike'||name==='break') {
       shake[data.index]=.22;
       chips.emit(data.index-3,.68,-2.7,name==='break');
@@ -348,32 +429,47 @@ export function createView({canvas,state,riderTag,finishTag,onReady}) {
       signShake=.24;
       chips.emit(SIGN.x,groundHeightAt(SIGN.x,SIGN.z)+SIGN.height*.66,SIGN.z,name==='sign-break',true);
     }
-    if(['break','sign-break','start','reset'].includes(name)) renderer.shadowMap.needsUpdate=true;
+    if(['break','sign-break','roll-stone','roll-sign','roll-scanner','start','reset'].includes(name)) renderer.shadowMap.needsUpdate=true;
     if(name==='start'||name==='reset') {chips.clear();shake.fill(0);signShake=0;}
   }
   function render(dt=0,time=0,steer=0) {
+    // Also handle callers which restore a run directly from a saved phase.
+    if(state.phase!=='ready'&&(mode==='preview'||mode==='overhead'))changeMode('first');
+    if(state.phase==='ready'&&(mode==='first'||mode==='third'))changeMode('preview');
     accum+=Math.min(dt,.25);
-    if(!dirty&&!first&&accum<(state.phase==='playing'?1/60:1/25))return;
+    if(!dirty&&hasPose&&accum<(state.phase==='playing'?1/60:1/25))return;
     const step=accum;
     accum=0;dirty=false;
-    cameraPose(step);
     const move=state.phase==='playing'?step:0;
     const v=vehicles[state.vehicle];
-    vehicles.bike.group.visible=state.vehicle==='bike';vehicles.scooter.group.visible=state.vehicle==='scooter';
-    v.group.position.set(state.x,state.y+.026,state.z);
+    for(const vehicle of Object.values(vehicles))vehicle.group.visible=vehicle===v;
+    const roller = state.vehicle === 'roller';
+    if (roller && state.phase === 'playing') {
+      const crushed = world.crushAt(state.x,state.z,state.heading);
+      if (crushed.changed) renderer.shadowMap.needsUpdate = true;
+      const drum = drumFootprint(state.x,state.z,state.heading);
+      for (const gate of gates) {
+        if (gate.scale.y === 1 && drumHits(drum,gate.position.x,gate.position.z,.24,.24)) {
+          gate.scale.y=.035;
+          gate.position.y=world.rollerGroundAt(gate.position.x,gate.position.z);
+          renderer.shadowMap.needsUpdate=true;
+        }
+      }
+    }
+    world.setCarScuffs(state.carScuffs);
+    const surface = roller ? world.rollerGroundAt : groundHeightAt;
+    v.group.position.set(state.x,(roller ? surface(state.x,state.z) : state.y)+.026,state.z);
     v.group.rotation.y=state.heading??START.heading;
     v.update(state.speed,move,time,steer,state.pushing);
     const heading=v.group.rotation.y;
-    marker.visible=state.phase==='playing';
+    cameraPose(step,v,heading,steer);
+    marker.visible=state.phase==='playing'&&current.lens<.6;
     if(marker.visible) {
       const x=state.x-Math.sin(heading)*1.66,z=state.z-Math.cos(heading)*1.66;
-      marker.position.set(x,groundHeightAt(x,z)+.064,z);marker.rotation.y=heading;
-      marker.scale.setScalar(topDown?1.5:1);
+      marker.position.set(x,surface(x,z)+.064,z);marker.rotation.y=heading;
     }
-    mapLocator.visible=topDown&&marker.visible;
-    if(mapLocator.visible)mapLocator.position.set(state.x,groundHeightAt(state.x,state.z)+.061,state.z);
     const lift=state.flightHeight||0;
-    contact.position.set(state.x+lift*.18,groundHeightAt(state.x,state.z)+.052,state.z-lift*.12);
+    contact.position.set(state.x+lift*.18,surface(state.x,state.z)+.052,state.z-lift*.12);
     contact.rotation.y=v.group.rotation.y;
     walkerShadow.visible=Boolean(state.pushing);
     if(walkerShadow.visible) {
@@ -384,29 +480,38 @@ export function createView({canvas,state,riderTag,finishTag,onReady}) {
     }
     contact.material.opacity=.81-lift*.15;
     contact.scale.setScalar(1+lift*.13);
-    rotateScan(state.scanAngle);
+    rotateScan(state.scanAngle,!state.scannerCrushed);
     world.scanner.rotation.y=Math.PI/2-state.scanAngle;
     for(let i=0;i<7;i++) {
       const block=world.barriers[i],hp=state.barrierHP[i];
-      block.visible=hp>0;cracks[i].visible=hp<BARRIER_MAX_HP&&hp>0;
+      const pressed = Boolean(state.rolledMask & (1 << i));
+      block.visible=hp>0 || pressed;
+      block.scale.y=pressed ? .045 : 1;
+      block.position.y=pressed ? world.rollerGroundAt(block.position.x,block.position.z)+.01 : .244;
+      cracks[i].visible=hp<BARRIER_MAX_HP&&hp>0;
       cracks[i].geometry.setDrawRange(0,Math.min(7,2+(BARRIER_MAX_HP-hp)*2));
       shake[i]=Math.max(0,shake[i]-move);
       block.rotation.z=shake[i]*.36*Math.cos(shake[i]*76);
     }
-    world.sign.visible=state.signHP>0;
+    world.sign.visible=state.signHP>0 || state.signRolled;
+    world.sign.scale.y=state.signRolled ? .035 : 1;
+    world.sign.position.y=state.signRolled ? world.rollerGroundAt(SIGN.x,SIGN.z)+.01 : .24;
     scratch.visible=state.signHP<SIGN_MAX_HP;
     scratch.geometry.setDrawRange(0,state.signHP===SIGN_MAX_HP-1?3:6);
     signShake=Math.max(0,signShake-move);
-    world.sign.rotation.z=.055*(SIGN_MAX_HP-state.signHP)+signShake*.65*Math.sin(signShake*65);
+    world.sign.rotation.z=state.signRolled ? 0 : .055*(SIGN_MAX_HP-state.signHP)+signShake*.65*Math.sin(signShake*65);
     chips.step(move);
     renderer.render(scene,camera);
     project(riderTag,state.x,state.y+2.15,state.z,state.phase==='ready');
-    project(finishTag,0,.68,-18,state.phase==='ready'||state.phase==='playing');
+    project(finishTag,0,current.lens>.75?2.40:.68,-18,state.phase==='ready'||state.phase==='playing');
   }
   resize();render();onReady?.();
   const observer=new ResizeObserver(resize);observer.observe(canvas);
   return {
-    render,resize,effect,
-    toggleView(){topDown=!topDown;dirty=true;return topDown;},
+    render,resize,effect,getViewMode:()=>mode,
+    toggleView(){
+      if(state.phase==='ready')return changeMode(mode==='overhead'?'preview':'overhead');
+      return changeMode(mode==='first'?'third':'first');
+    },
   };
 }

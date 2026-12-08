@@ -1,4 +1,5 @@
-import { CURB_SPEED, SIGN, START, curbZAt, driveableAt, groundHeightAt, leftEdgeAt, rightEdgeAt } from './course.js';
+import { COURSE_CARS, CURB_SPEED, OUTER_SIDEWALK_WIDTH, SIGN, START, driveableAt, groundHeightAt, leftEdgeAt, outerCurbDistance, rightEdgeAt } from './course.js';
+import { drumFootprint, drumHits } from './crushing.js';
 
 // Heading is measured from -Z, with positive angles turning left.
 export const SCAN = Object.freeze({ x: -5, z: -4.8, radius: 9, halfAngle: 0.34 });
@@ -10,6 +11,7 @@ const ROW_EXIT_Z = STONE_Z - 0.28 - RIDER_RADIUS;
 const FINISH_Z = -18;
 const FLIGHT_TIME = 2.5;
 const STORAGE_KEY = 'ri-arcade.progress.v1';
+const BEST_TIME_SEASON = 2; // Vehicle-specific leaderboards start a new time trial season.
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
 
 export function scanAngleAt(time) {
@@ -33,17 +35,30 @@ export function inScanField(x, z, angle) {
     dx * Math.cos(angle) + dz * Math.sin(angle) >= distance * Math.cos(SCAN.halfAngle);
 }
 
+function writeProgress({ wins, charges, bestTime, breakingBad }) {
+  try {
+    globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      wins, charges, bestTime, breakingBad, bestTimeSeason: BEST_TIME_SEASON
+    }));
+  } catch {
+    // Progress still works in this session when the browser disallows storage.
+  }
+}
+
 function readProgress(fallback) {
   try {
     const value = JSON.parse(globalThis.localStorage.getItem(STORAGE_KEY));
     if (!Number.isSafeInteger(value?.wins) || !Number.isSafeInteger(value.charges) ||
         value.wins < 0 || value.charges < 0) return fallback;
-    return {
+    const currentSeason = value.bestTimeSeason === BEST_TIME_SEASON;
+    const progress = {
       wins: value.wins,
       charges: value.charges,
-      bestTime: Number.isFinite(value.bestTime) && value.bestTime > 0 ? value.bestTime : null,
+      bestTime: currentSeason && Number.isFinite(value.bestTime) && value.bestTime > 0 ? value.bestTime : null,
       breakingBad: value.breakingBad === true
     };
+    if (!currentSeason) writeProgress(progress);
+    return progress;
   } catch {
     return fallback;
   }
@@ -51,12 +66,10 @@ function readProgress(fallback) {
 
 const solids = Array.from({length:7}, (_, index) => ({
   kind:'barrier', index, x:index-3, z:STONE_Z, width:.88, depth:.56, height:.65
-})).concat({ ...SIGN, kind:'sign', index:-1 });
+})).concat({ ...SIGN, kind:'sign', index:-1 },
+  COURSE_CARS.map((car, index) => ({ ...car, kind:'car', index, height:1.5 })));
 
-function insideCourse(x, z) {
-  if (!driveableAt(x, z)) return false;
-  return z < -9 || z > curbZAt(x) || (x >= leftEdgeAt(z) && x <= rightEdgeAt(z));
-}
+const roadSide = (x, z) => outerCurbDistance(x, z) <= 0;
 
 // Intersect the motion segment with an obstacle expanded by the rider's radius.
 // Tangent motion and exits remain free, including when landing on top of a solid.
@@ -91,14 +104,15 @@ function lastLegalFraction(x, z, dx, dz, legal) {
 function freshObstacles() {
   return {
     barrierHP: Array(7).fill(BARRIER_MAX_HP), signHP: SIGN_MAX_HP,
-    smashedCount: 0, smashedMask: 0
+    smashedCount: 0, smashedMask: 0, rolledMask: 0, signRolled: false,
+    scannerCrushed: false, carScuffs: COURSE_CARS.map(() => 0)
   };
 }
 
 function startingState() {
   return {
     ...START, y: groundHeightAt(START.x, START.z), speed: 0, elapsed: 0, phase: 'ready',
-    pushing: false,
+    pushing: false, touchingCar: -1, countdownLeft: 0,
     flying: false, flightHeight: 0, curbCleared: false, barrierCleared: false,
     onGrass: false, exposure: 0,
     inBeam: false, scanAngle: scanAngleAt(0), blockedBy: null, targetBarrier: -1
@@ -114,6 +128,7 @@ export function createGame({ onEvent = () => {} } = {}) {
   let curbHopStarted = -Infinity;
   let lastTap = -Infinity;
   let idleTime = 0;
+  let pausedPhase = 'playing';
 
   function refreshRun() {
     Object.assign(state, startingState());
@@ -123,26 +138,35 @@ export function createGame({ onEvent = () => {} } = {}) {
   }
 
   function saveProgress() {
-    const { wins, charges, bestTime, breakingBad } = state;
-    try {
-      globalThis.localStorage.setItem(STORAGE_KEY, JSON.stringify({ wins, charges, bestTime, breakingBad }));
-    } catch {
-      // Private browsing or an unavailable origin can still use this session's rewards.
-    }
+    writeProgress(state);
   }
 
   function choose(type) {
-    if (state.phase !== 'ready' || !['bike', 'scooter'].includes(type)) return;
+    if (state.phase !== 'ready' || !['bike', 'scooter', 'roller'].includes(type)) return;
     if (type !== state.vehicle) {
       state.vehicle = type;
       onEvent('vehicle', { vehicle: type });
     }
   }
 
-  function start() {
-    if (state.phase === 'playing' || state.phase === 'paused') return;
+  function newGrid() {
     refreshRun();
     Object.assign(state, freshObstacles());
+  }
+
+  function prepareStart() {
+    if (!['ready','caught','won'].includes(state.phase)) return;
+    newGrid();
+    state.countdownLeft = 3;
+    state.phase = 'countdown';
+    onEvent('countdown', {number:3});
+  }
+
+  function start() {
+    if (state.phase === 'playing' || state.phase === 'paused') return;
+    if (state.phase === 'countdown' && state.countdownLeft > 1e-8) return;
+    if (state.phase !== 'countdown') newGrid();
+    state.countdownLeft = 0;
     state.phase = 'playing';
     onEvent('start');
   }
@@ -153,22 +177,24 @@ export function createGame({ onEvent = () => {} } = {}) {
   }
 
   function pause() {
-    if (state.phase !== 'playing') return;
+    if (state.phase !== 'playing' && state.phase !== 'countdown') return;
+    pausedPhase = state.phase;
     state.phase = 'paused';
     onEvent('pause');
   }
 
   function resume() {
     if (state.phase !== 'paused') return;
-    state.phase = 'playing';
+    state.phase = pausedPhase;
     onEvent('resume');
   }
 
   function setThrottle(value) {
-    if (Number.isFinite(value)) state.throttle = clamp(value, 0, 1);
+    if (state.phase !== 'countdown' && Number.isFinite(value)) state.throttle = clamp(value, 0, 1);
   }
 
   function present(solid) {
+    if (solid.kind === 'car') return true;
     return solid.kind === 'sign' ? state.signHP > 0 : state.barrierHP[solid.index] > 0;
   }
 
@@ -190,11 +216,27 @@ export function createGame({ onEvent = () => {} } = {}) {
 
   function togglePush() {
     if (state.phase !== 'playing' || state.vehicle !== 'scooter' || state.flying) return false;
-    if (state.pushing && Math.abs(state.z - curbZAt(state.x)) < .78) return false;
+    if (state.pushing && Math.abs(outerCurbDistance(state.x, state.z)) < .78) return false;
     state.pushing = !state.pushing;
     state.speed = state.pushing ? 3.6 : 0;
     onEvent(state.pushing ? 'dismount' : 'remount');
     return true;
+  }
+
+  function recordStone(index, event) {
+    const bit = 1 << index;
+    if (state.smashedMask & bit) return;
+    state.smashedMask |= bit;
+    state.smashedCount++;
+    onEvent(event, {index});
+    if (state.smashedCount === 7 && !state.breakingBad) {
+      Object.assign(state, readProgress(state));
+      if (!state.breakingBad) {
+        state.breakingBad = true;
+        saveProgress();
+        onEvent('achievement', {name:'breaking bad!'});
+      }
+    }
   }
 
   function tap() {
@@ -217,20 +259,7 @@ export function createGame({ onEvent = () => {} } = {}) {
         state.blockedBy = null;
         state.targetBarrier = -1;
         if (state.vehicle === 'bike') state.speed = 4;
-        const bit = 1 << index;
-        if (!(state.smashedMask & bit)) {
-          state.smashedMask |= bit;
-          state.smashedCount++;
-        }
-        onEvent('break', { index });
-        if (state.smashedCount === 7 && !state.breakingBad) {
-          Object.assign(state, readProgress(state));
-          if (!state.breakingBad) {
-            state.breakingBad = true;
-            saveProgress();
-            onEvent('achievement', {name:'breaking bad!'});
-          }
-        }
+        recordStone(index, 'break');
       }
       return;
     }
@@ -243,8 +272,8 @@ export function createGame({ onEvent = () => {} } = {}) {
   }
 
   function fly() {
-    if (state.phase !== 'playing' || state.flying || state.pushing) return false;
-    if (state.vehicle === 'scooter' && (!state.curbCleared || state.z >= curbZAt(state.x) - .78)) return false;
+    if (state.phase !== 'playing' || state.flying || state.pushing || state.vehicle === 'roller') return false;
+    if (state.vehicle === 'scooter' && (!state.curbCleared || outerCurbDistance(state.x, state.z) <= .78)) return false;
     Object.assign(state, readProgress(state));
     if (state.charges < 1) return false;
     state.charges -= 1;
@@ -268,9 +297,68 @@ export function createGame({ onEvent = () => {} } = {}) {
     onEvent('won', { awarded, bestTime: state.bestTime, time: state.elapsed, wins: state.wins });
   }
 
+  function roll(dt, steering, brake) {
+    const target = brake ? 0 : state.throttle * 5;
+    state.speed += clamp(target - state.speed, -15 * dt, 6 * dt);
+    state.heading -= steering * 1.35 * dt;
+    state.heading = Math.atan2(Math.sin(state.heading), Math.cos(state.heading));
+    const distance = state.speed * dt / 3.6;
+    const x = state.x - Math.sin(state.heading) * distance;
+    const z = state.z - Math.cos(state.heading) * distance;
+    state.x = clamp(x, -43, 43);
+    state.z = clamp(z, -45, 43);
+    if (x !== state.x || z !== state.z) state.speed = 0;
+    const drum = drumFootprint(state.x, state.z, state.heading);
+    for (const solid of solids) {
+      if (solid.kind === 'car' || !present(solid) ||
+          !drumHits(drum, solid.x, solid.z, solid.width / 2, solid.depth / 2)) continue;
+      if (solid.kind === 'barrier') {
+        state.barrierHP[solid.index] = 0;
+        state.rolledMask |= 1 << solid.index;
+        recordStone(solid.index, 'roll-stone');
+      } else {
+        state.signHP = 0;
+        state.signRolled = true;
+        onEvent('roll-sign');
+      }
+    }
+    if (!state.scannerCrushed && drumHits(drum, SCAN.x, SCAN.z, .34, .34)) {
+      state.scannerCrushed = true;
+      onEvent('roll-scanner');
+    }
+  }
+
+  function scrapeCar(car, dx, dz, fraction) {
+    const gapX = Math.abs(Math.abs(state.x - car.x) - car.width / 2 - RIDER_RADIUS);
+    const gapZ = Math.abs(Math.abs(state.z - car.z) - car.depth / 2 - RIDER_RADIUS);
+    const longSide = gapX < gapZ;
+    const side = longSide ? (state.x < car.x ? 1 : 2) : (state.z > car.z ? 4 : 8);
+    if (state.speed > 0.5 && (state.touchingCar !== car.index || !(state.carScuffs[car.index] & side))) {
+      state.carScuffs[car.index] |= side;
+      onEvent('car-scrape', {index:car.index, side});
+      state.speed *= .72;
+    }
+    state.touchingCar = car.index;
+    // Remove the inward component of the remaining displacement. The rider can
+    // graze the body and continue alongside it, including close to another solid.
+    const sx = longSide ? 0 : dx * (1 - fraction);
+    const sz = longSide ? dz * (1 - fraction) : 0;
+    if (Math.abs(longSide ? dz : dx) < Math.hypot(dx,dz) * .12) state.speed = 0;
+    let f = Math.min(1, Math.max(0, firstSolid(sx,sz).fraction - 1e-5));
+    if (!driveableAt(state.x + sx*f, state.z + sz*f)) {
+      f *= lastLegalFraction(state.x, state.z, sx*f, sz*f, driveableAt);
+    }
+    state.x += sx * f;
+    state.z += sz * f;
+  }
+
   function step(dt, steering, brake) {
     state.elapsed += dt;
     state.scanAngle = scanAngleAt(state.elapsed);
+    if (state.vehicle === 'roller') {
+      roll(dt, steering, brake);
+      return;
+    }
 
     if (state.flying) {
       const t = (state.elapsed - flightStarted) / FLIGHT_TIME;
@@ -304,12 +392,11 @@ export function createGame({ onEvent = () => {} } = {}) {
     let fraction = 1;
     let obstruction = null;
     let obstacle = null;
-    if (!insideCourse(x + dx, z + dz)) {
-      fraction = lastLegalFraction(x, z, dx, dz, insideCourse);
+    if (!driveableAt(x + dx, z + dz)) {
+      fraction = lastLegalFraction(x, z, dx, dz, driveableAt);
       obstruction = 'vegetation';
     }
-    const startedOnRoad = z >= curbZAt(x) - 1e-8;
-    const roadSide = (px, pz) => pz >= curbZAt(px);
+    const startedOnRoad = roadSide(x, z);
     const crossing = startedOnRoad && !roadSide(x + dx * fraction, z + dz * fraction);
     const canClimb = state.pushing || (state.vehicle === 'bike' && state.speed >= CURB_SPEED);
     if (crossing && !canClimb) {
@@ -330,7 +417,7 @@ export function createGame({ onEvent = () => {} } = {}) {
     }
     state.x = x + dx * fraction;
     state.z = z + dz * fraction;
-    if (startedOnRoad && state.z < curbZAt(state.x) - 1e-8 && canClimb) {
+    if (startedOnRoad && !roadSide(state.x, state.z) && canClimb) {
       state.curbCleared = true;
       if (!state.pushing) {
         curbHopStarted = state.elapsed;
@@ -340,8 +427,11 @@ export function createGame({ onEvent = () => {} } = {}) {
     }
     const previousBlock = state.blockedBy, previousTarget = state.targetBarrier;
     state.blockedBy = obstruction;
-    state.targetBarrier = obstacle?.index ?? -1;
-    if (obstruction === 'curb') {
+    state.targetBarrier = obstacle?.kind === 'barrier' ? obstacle.index : -1;
+    if (obstruction !== 'car') state.touchingCar = -1;
+    if (obstruction === 'car') {
+      scrapeCar(obstacle, dx, dz, fraction);
+    } else if (obstruction === 'curb') {
       state.speed = 0;
       if (previousBlock !== 'curb') onEvent('curb-bump');
     } else if (obstruction) {
@@ -358,7 +448,8 @@ export function createGame({ onEvent = () => {} } = {}) {
     const atGate = z > FINISH_Z && state.z <= FINISH_Z;
     const gateX = atGate ? x + (state.x - x) * (FINISH_Z - z) / (state.z - z) : Infinity;
     if (atGate && Math.abs(gateX) > 4.5) onEvent('entrance-blocked');
-    state.onGrass = !state.flying && state.z <= curbZAt(state.x) && state.z >= -9 && state.x > 3.9;
+    state.onGrass = !state.flying && state.z >= -9 && state.x > 3.9 &&
+      outerCurbDistance(state.x, state.z) > OUTER_SIDEWALK_WIDTH;
     const hop = clamp((state.elapsed - curbHopStarted) / 0.34, 0, 1);
     let support = state.flightHeight;
     for (const solid of solids) {
@@ -385,6 +476,14 @@ export function createGame({ onEvent = () => {} } = {}) {
       state.scanAngle = scanAngleAt(idleTime);
       return;
     }
+    if (state.phase === 'countdown') {
+      const before = Math.ceil(state.countdownLeft - 1e-8);
+      state.countdownLeft = Math.max(0, state.countdownLeft - Math.min(dt, .25));
+      const number = Math.ceil(state.countdownLeft - 1e-8);
+      if (!number) start();
+      else if (number !== before) onEvent('countdown-tick', {number});
+      return;
+    }
     if (state.phase !== 'playing') return;
     // Bounded substeps avoid tunneling or instant detection after a slow frame.
     const duration = Math.min(dt, 0.25);
@@ -393,5 +492,5 @@ export function createGame({ onEvent = () => {} } = {}) {
     for (let i = 0; i < slices && state.phase === 'playing'; i++) step(duration / slices, steer, brake);
   }
 
-  return { state, choose, start, reset, pause, resume, tap, setThrottle, togglePush, fly, update };
+  return { state, choose, prepareStart, start, reset, pause, resume, tap, setThrottle, togglePush, fly, update };
 }

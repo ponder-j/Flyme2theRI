@@ -20,6 +20,8 @@ DAY_MS = 86_400_000
 MIN_TIME_MS = 4_500
 PUBLIC_BOARD_SIZE = 20
 MAX_BODY = 2_048
+# SQL identifiers come only from this map, never from client input. None is the old combined board.
+BEST_COLUMNS = {None: "best_ms", "bike": "bike_best_ms", "scooter": "scooter_best_ms"}
 ROUTES = {
     "/api/leaderboard": "GET",
     "/api/me": "GET",
@@ -47,6 +49,28 @@ CREATE INDEX IF NOT EXISTS runs_started ON runs(started_ms);
 CREATE INDEX IF NOT EXISTS pending_runs ON runs(player_id, started_ms)
     WHERE elapsed_ms IS NULL;
 """
+
+
+def initialize_schema(db):
+    # Check the version after acquiring the writer lock so two workers cannot migrate twice.
+    db.executescript("BEGIN IMMEDIATE;\n" + SCHEMA)
+    version = db.execute("PRAGMA user_version").fetchone()[0]
+    if version == 0:
+        db.execute("ALTER TABLE runs ADD COLUMN vehicle TEXT CHECK (vehicle IN ('bike', 'scooter'))")
+        for vehicle in ("bike", "scooter"):
+            column = BEST_COLUMNS[vehicle]
+            db.execute(f"ALTER TABLE players ADD COLUMN {column} INTEGER CHECK ({column} > 0)")
+            db.execute(f"CREATE INDEX players_{vehicle}_best ON players({column}, name_key) "
+                       f"WHERE {column} IS NOT NULL")
+    if version in (0, 1):
+        # Begin the new course with a clean scoreboard. Also invalidate outstanding
+        # tickets so a finish from the previous course cannot repopulate the board.
+        db.execute("DELETE FROM runs")
+        if version == 1:
+            db.execute("UPDATE players SET legacy_best_ms = NULL WHERE legacy_best_ms IS NOT NULL")
+        db.execute("UPDATE players SET best_ms = NULL, bike_best_ms = NULL, scooter_best_ms = NULL")
+        db.execute("PRAGMA user_version = 2")
+    db.commit()
 
 
 class APIError(Exception):
@@ -102,12 +126,15 @@ def current_player(db, env):
     cookie = cookies.get(COOKIE)
     if not cookie or len(cookie.value) != 43 or not cookie.value.isascii():
         return None
-    return db.execute("SELECT id, nickname, best_ms FROM players WHERE session_hash = ?",
+    return db.execute("SELECT * FROM players WHERE session_hash = ?",
                       (session_digest(cookie.value),)).fetchone()
 
 
 def player_info(player):
-    return {"nickname": player["nickname"], "bestMs": player["best_ms"]} if player else None
+    if not player:
+        return None
+    return {"nickname": player["nickname"], "bestMs": player["best_ms"],
+            "bests": {"bike": player["bike_best_ms"], "scooter": player["scooter_best_ms"]}}
 
 
 def save_profile(db, player, env, body, headers):
@@ -119,18 +146,26 @@ def save_profile(db, player, env, body, headers):
         if player["nickname"] != nickname:
             db.execute("UPDATE players SET nickname = ?, name_key = ? WHERE id = ?",
                        (nickname, key, player["id"]))
-        return {"player": {"nickname": nickname, "bestMs": player["best_ms"]}}
+        return {"player": {**player_info(player), "nickname": nickname}}
     token = secrets.token_urlsafe(32)
-    db.execute("INSERT INTO players(session_hash, nickname, name_key) VALUES (?, ?, ?)",
-               (session_digest(token), nickname, key))
+    new_id = db.execute("INSERT INTO players(session_hash, nickname, name_key) VALUES (?, ?, ?)",
+                        (session_digest(token), nickname, key)).lastrowid
     cookie = f"{COOKIE}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=31536000"
     if env["wsgi.url_scheme"] == "https":
         cookie += "; Secure"
     headers.append(("Set-Cookie", cookie))
-    return {"player": {"nickname": nickname, "bestMs": None}}
+    row = db.execute("SELECT * FROM players WHERE id = ?", (new_id,)).fetchone()
+    return {"player": player_info(row)}
 
 
-def start_run(db, player_id, now):
+def ranked_vehicle(value):
+    if not isinstance(value, str) or value not in BEST_COLUMNS:
+        raise APIError(400, "invalid_vehicle", "只有自行车和电瓶车可以参加计时排名。")
+    return value
+
+
+def start_run(db, player_id, now, body):
+    vehicle = ranked_vehicle(body.get("vehicle"))
     db.execute("DELETE FROM runs WHERE started_ms < ?", (now - DAY_MS,))
     # Leave room for a new ticket while allowing independent tabs and abandoned attempts.
     db.execute("""
@@ -140,8 +175,8 @@ def start_run(db, player_id, now):
         )
     """, (player_id,))
     ticket = secrets.token_urlsafe(24)
-    db.execute("INSERT INTO runs(id, player_id, started_ms) VALUES (?, ?, ?)",
-               (ticket, player_id, now))
+    db.execute("INSERT INTO runs(id, player_id, started_ms, vehicle) VALUES (?, ?, ?, ?)",
+               (ticket, player_id, now, vehicle))
     return {"runId": ticket}
 
 
@@ -152,45 +187,56 @@ def finish_run(db, player, body, now):
         raise APIError(404, "run_not_found", "该次骑行记录不存在。")
     if type(elapsed) is not int or not MIN_TIME_MS <= elapsed <= DAY_MS:
         raise APIError(400, "invalid_time", "本次用时超出有效范围。")
-    run = db.execute("SELECT started_ms, elapsed_ms FROM runs WHERE id = ? AND player_id = ?",
+    run = db.execute("SELECT started_ms, elapsed_ms, vehicle FROM runs WHERE id = ? AND player_id = ?",
                      (ticket, player["id"])).fetchone()
     if not run:
         raise APIError(404, "run_not_found", "该次骑行记录不存在。")
+    vehicle = ranked_vehicle(run["vehicle"])
+    if "vehicle" in body and ranked_vehicle(body["vehicle"]) != vehicle:
+        raise APIError(409, "vehicle_mismatch", "结算载具与出发时的载具不一致。")
     if now - run["started_ms"] > DAY_MS:
         raise APIError(410, "run_expired", "本次骑行记录已过期。")
     if run["elapsed_ms"] is not None and elapsed != run["elapsed_ms"]:
         raise APIError(409, "run_finished", "本次骑行已经结算。")
+    column = BEST_COLUMNS[vehicle]
     if run["elapsed_ms"] is None:
         # The game timer stops on pause; it cannot be longer than wall time plus transit jitter.
         if elapsed > now - run["started_ms"] + 1200:
             raise APIError(400, "invalid_time", "本次用时与出发时间不符。")
         db.execute("UPDATE runs SET elapsed_ms = ? WHERE id = ?", (elapsed, ticket))
-        db.execute("""UPDATE players SET best_ms = ?
-                      WHERE id = ? AND (best_ms IS NULL OR best_ms > ?)""",
-                   (elapsed, player["id"], elapsed))
-    updated = db.execute("SELECT nickname, best_ms FROM players WHERE id = ?",
+        db.execute(f"""UPDATE players SET
+                          best_ms = min(coalesce(best_ms, :ms), :ms),
+                          {column} = :ms
+                       WHERE id = :id AND ({column} IS NULL OR {column} > :ms)""",
+                   {"ms": elapsed, "id": player["id"]})
+    updated = db.execute("SELECT * FROM players WHERE id = ?",
                          (player["id"],)).fetchone()
-    return {"player": player_info(updated), "rank": rank_for_time(db, updated["best_ms"])}
+    best = updated[column]
+    rank = db.execute(f"SELECT COUNT(*) + 1 FROM players WHERE {column} < ?", (best,)).fetchone()[0]
+    return {"player": player_info(updated), "rank": rank, "vehicle": vehicle, "bestMs": best}
 
 
-def rank_for_time(db, best_ms):
-    return db.execute("SELECT COUNT(*) + 1 FROM players WHERE best_ms < ?", (best_ms,)).fetchone()[0]
-
-
-def page_offset(query):
-    values = parse_qs(query, keep_blank_values=True).get("offset", ["0"])
+def board_params(query):
+    params = parse_qs(query, keep_blank_values=True)
+    vehicle = None
+    if "vehicle" in params:
+        if len(params["vehicle"]) != 1:
+            raise APIError(400, "invalid_vehicle", "请选择一种参赛载具。")
+        vehicle = ranked_vehicle(params["vehicle"][0])
+    values = params.get("offset", ["0"])
     raw = values[0]
     if len(values) == 1 and len(raw) <= 19 and raw.isascii() and raw.isdecimal():
         offset = int(raw)
         if offset <= 2**63 - 1:
-            return offset
+            return offset, vehicle
     raise APIError(400, "invalid_offset", "分页起点必须是非负整数。")
 
 
-def leaderboard(db, offset):
-    total = db.execute("SELECT COUNT(*) FROM players WHERE best_ms IS NOT NULL").fetchone()[0]
-    rows = db.execute("""SELECT nickname, best_ms FROM players WHERE best_ms IS NOT NULL
-                         ORDER BY best_ms, name_key LIMIT ?""", (PUBLIC_BOARD_SIZE,))
+def leaderboard(db, offset, vehicle):
+    column = BEST_COLUMNS[vehicle]
+    total = db.execute(f"SELECT COUNT(*) FROM players WHERE {column} IS NOT NULL").fetchone()[0]
+    rows = db.execute(f"""SELECT nickname, {column} AS best_ms FROM players WHERE {column} IS NOT NULL
+                          ORDER BY {column}, name_key LIMIT ?""", (PUBLIC_BOARD_SIZE,))
     entries = []
     rank = 0
     previous = None
@@ -198,8 +244,11 @@ def leaderboard(db, offset):
         if row["best_ms"] != previous:
             rank = position
             previous = row["best_ms"]
-        entries.append({**player_info(row), "rank": rank})
-    return {"entries": entries[offset:], "total": total}
+        entries.append({"nickname": row["nickname"], "bestMs": row["best_ms"], "rank": rank})
+    board = {"entries": entries[offset:], "total": total}
+    if vehicle is not None:
+        board["vehicle"] = vehicle
+    return board
 
 
 class LeaderboardApp:
@@ -225,7 +274,7 @@ class LeaderboardApp:
                                 if exc.sqlite_errorcode != sqlite3.SQLITE_BUSY or attempt == 4:
                                     raise
                                 time.sleep(0.05 * (attempt + 1))
-                        setup.executescript("BEGIN IMMEDIATE;\n" + SCHEMA + "\nCOMMIT;")
+                        initialize_schema(setup)
                     self.initialized = True
         db = sqlite3.connect(self.db_path, timeout=5)
         db.row_factory = sqlite3.Row
@@ -243,7 +292,7 @@ class LeaderboardApp:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE" if method == "POST" else "BEGIN")
             if path == "/api/leaderboard":
-                return leaderboard(db, page_offset(env.get("QUERY_STRING", "")))
+                return leaderboard(db, *board_params(env.get("QUERY_STRING", "")))
             player = current_player(db, env)
             if path == "/api/me":
                 return {"player": player_info(player)}
@@ -252,7 +301,7 @@ class LeaderboardApp:
             if not player:
                 raise APIError(401, "no_player", "请先设置昵称。")
             if path == "/api/runs":
-                return start_run(db, player["id"], self.clock_ms())
+                return start_run(db, player["id"], self.clock_ms(), body)
             return finish_run(db, player, body, self.clock_ms())
 
     def __call__(self, env, start_response):

@@ -69,7 +69,11 @@ h1 em::before { content: ""; position: absolute; inset: 19% -2% 0 0; background:
 .weather [data-icon] { width: 15px; height: 15px; }
 .course-tools button { color: #dce0d3; width: 29px; height: 29px; border-left: 1px solid #464d43; border-radius: 0; }
 .course-tools button [data-icon] { width: 15px; height: 15px; }
+.course-tools #view-toggle:is([data-view="first"], [data-view="third"]) { width: auto; gap: 5px; padding-inline: 8px; font-size: 12px; white-space: nowrap; }
 .scene { min-height: 355px; height: clamp(355px, 45vh, 590px); flex: 1 1 auto; position: relative; overflow: hidden; isolation: isolate; background: #b5c99a; }
+.race-countdown { position: absolute; z-index: 3; left: 50%; top: clamp(15px, 6%, 48px); transform: translateX(-50%) skew(-6deg); pointer-events: none; padding: 0 .24em .07em; color: #fff8d9; background: #1b241ee8; border-block-end: 3px solid var(--acid); border-radius: 4px; font: italic 800 clamp(42px, 7vmin, 78px)/1 var(--display); text-align: center; }
+.race-countdown.go { color: var(--acid); }
+.touch-controls[inert] { opacity: .68; }
 #viewport { display: block; position: absolute; inset: 0; width: 100%; height: 100%; outline-offset: -4px; touch-action: none; }
 .view-chip { pointer-events: none; position: absolute; top: 13px; left: 14px; display: flex; align-items: center; gap: 7px; border: 1px solid #ffffff64; background: #1b261fe8; color: #fafcf5; border-radius: 4px; padding: 5px 9px; font-size: 10px; letter-spacing: 1px; }
 .led { display: inline-block; width: 7px; height: 7px; background: var(--acid); border-radius: 50%; }
@@ -211,14 +215,42 @@ body[data-phase="paused"] .score-result { display: none; }
 .score-board .score-explanation { font-size: 12px; }
 .score-personal { margin: 12px 0; padding: 8px 10px; background: #edf4dc; border-left: 3px solid #829e50; color: #324126; overflow-wrap: anywhere; }
 #score-board-message { margin-top: 12px; }
-#score-table { width: 100%; border-collapse: collapse; margin: 12px 0 2px; font-size: 14px; }
-#score-table th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; }
-#score-table td, #score-table th { padding: 8px 5px; border-bottom: 1px solid var(--edge); }
-#score-table th:first-child { width: 47px; }
-#score-table td:nth-child(2) { overflow-wrap: anywhere; }
-#score-table :is(th,td):last-child { text-align: right; white-space: nowrap; }
-#score-table td:first-child, #score-table td:last-child { font-family: var(--mono); font-size: 12px; }
-#score-table .score-mine { background: #edf4dc; font-weight: 700; }
+.score-columns { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: clamp(8px, 1.4vw, 20px); margin-top: 14px; }
+.score-category { min-width: 0; }
+.score-category + .score-category { border-left: 1px solid var(--edge); padding-left: clamp(8px, 1.4vw, 20px); }
+.score-category h3 { margin: 0; font-size: 16px; }
+.score-category .score-personal { margin: 7px 0; }
+.score-lane-status { font-size: 12px; line-height: 1.6; color: var(--muted); margin-top: 8px; }
+.score-lane-status:empty { display: none; }
+.score-table { width: 100%; table-layout: fixed; border-collapse: collapse; margin: 8px 0 2px; font-size: 14px; }
+.score-table th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; }
+.score-table td, .score-table th { padding: 8px 4px; border-bottom: 1px solid var(--edge); }
+.score-table th:first-child { width: 40px; }
+.score-table td:nth-child(2) { overflow-wrap: anywhere; }
+.score-table :is(th,td):last-child { text-align: right; white-space: nowrap; }
+.score-table th:last-child { width: 84px; }
+.score-table td:first-child, .score-table td:last-child { font-family: var(--mono); font-size: 12px; }
+.score-table .score-mine { background: #edf4dc; font-weight: 700; }
+.score-board { container-type: inline-size; }
+@container (max-width: 546px) {
+  .score-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .score-table tbody { display: block; }
+  .score-table tbody tr { display: grid; grid-template-columns: 25px minmax(0,1fr); gap: 2px 6px; padding: 6px 0; border-bottom: 1px solid var(--edge); }
+  .score-table td { padding: 0; border: 0; font-size: 12px; }
+  .score-table td:first-child { grid-row: 1 / span 2; align-self: center; }
+  .score-table td:last-child { grid-column: 2; font-size: 11px; text-align: left; color: var(--muted); }
+  .score-category .score-personal { font-size: 11px; padding: 5px; }
+}
+@media (min-width: 741px) {
+  .track-column, .sidebar { display: contents; }
+  .console-grid { grid-template-areas: "course garage" "board reward" "board guide"; grid-template-rows: auto auto 1fr; }
+  .course { grid-area: course; }
+  .garage { grid-area: garage; }
+  .score-board { grid-area: board; }
+  .reward { grid-area: reward; grid-template-columns: minmax(0,1fr); }
+  .stone-achievement { padding: 11px 0 0; border-left: 0; border-top: 1px solid #525c4b; }
+  .controls-panel { grid-area: guide; }
+}
 .rank-medal { position: relative; display: inline-grid; place-items: center; width: 25px; height: 25px; margin: 0 0 4px; border: 2px solid var(--medal-rim); border-radius: 50%; background: var(--medal-face); color: var(--medal-ink); font: 700 15px/1 var(--display); }
 .rank-medal::after { content: ""; position: absolute; top: 100%; left: 4px; right: 4px; height: 6px; background: var(--medal-rim); clip-path: polygon(0 0,100% 0,96% 100%,50% 63%,4% 100%); }
 .rank-gold { --medal-face: #ffdc72; --medal-rim: #a17a20; --medal-ink: #45300a; }
@@ -394,3 +426,12 @@ body[data-phase="paused"] .score-result { display: none; }
   }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition-duration: 0s !important; } }
+@media (max-width: 740px) {
+  .garage .choices { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .choices .vehicle { flex-direction: column; align-items: center; padding: 5px 3px 7px; gap: 2px; }
+  .choices .vehicle-art { width: 100%; height: 46px; }
+  .choices .vehicle-info { align-items: center; }
+}
+@media (max-width: 425px) {
+  body[data-phase]:not([data-phase="ready"]) .course-code { display: none; }
+}

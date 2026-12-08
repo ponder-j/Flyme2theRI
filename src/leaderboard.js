@@ -1,7 +1,8 @@
 const $ = id => document.getElementById(id);
 const GUEST_KEY = 'ri-rank.guest.v1';
-const PENDING_KEY = 'ri-rank.pending.v1';
+const PENDING_KEY = 'ri-rank.pending.v2';
 const BOARD_LIMIT = 20;
+const VEHICLES = { bike: '自行车', scooter: '电瓶车' };
 const MEDALS = [null, ['gold', '金牌'], ['silver', '银牌'], ['bronze', '铜牌']];
 
 function tabValue(key) {
@@ -59,12 +60,16 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
   function displayProfile() {
     $('score-garage-name').textContent = profile ? '昵称 · ' + profile.nickname : '设置昵称参与排名';
     $('score-name-edit').setAttribute('aria-label', profile ? '修改昵称，当前为' + profile.nickname : '设置昵称');
-    const line = $('score-board-me');
-    line.hidden = !profile;
-    if (profile) line.textContent = profile.nickname + ' · ' +
-      (profile.bestMs == null ? '还没有通关成绩' : '个人最快 ' + time(profile.bestMs));
-    for (const row of $('score-board-body').rows) {
-      row.classList.toggle('score-mine', row.cells[1].textContent === profile?.nickname);
+    for (const vehicle of Object.keys(VEHICLES)) {
+      const line = $('score-' + vehicle + '-me');
+      line.hidden = !profile;
+      if (profile) {
+        const best = profile.bests?.[vehicle];
+        line.textContent = best == null ? '个人暂无成绩' : '个人最快 ' + time(best);
+      }
+      for (const row of $('score-' + vehicle + '-body').rows) {
+        row.classList.toggle('score-mine', row.cells[1].textContent === profile?.nickname);
+      }
     }
   }
 
@@ -147,18 +152,15 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
     }
   }
 
-  async function refreshBoard() {
-    const request = ++boardRequest;
-    $('score-board-refresh').hidden = !apiBase;
-    $('score-online').hidden = Boolean(apiBase);
-    if (!apiBase) {
-      $('score-board-message').textContent = '在联网赛道设置昵称，即可参加排名。';
-      return;
-    }
-    if ($('score-table').hidden) $('score-board-message').textContent = '正在读取成绩…';
+  async function refreshCategory(vehicle, request) {
+    const table = $('score-' + vehicle + '-table');
+    const message = $('score-' + vehicle + '-message');
+    if (table.hidden) message.textContent = '正在读取成绩…';
     try {
-      const { entries } = await api('leaderboard');
+      const board = await api('leaderboard?vehicle=' + vehicle);
       if (request !== boardRequest) return;
+      if (board.vehicle !== vehicle) throw new Error('Unexpected leaderboard category');
+      const entries = board.entries;
       const rows = document.createDocumentFragment();
       for (const entry of entries.slice(0, BOARD_LIMIT)) {
         const tr = document.createElement('tr');
@@ -183,12 +185,24 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
         }
         rows.append(tr);
       }
-      $('score-board-body').replaceChildren(rows);
-      $('score-board-message').textContent = entries.length ? '' : '还没有通关成绩。';
-      $('score-table').hidden = !entries.length;
+      $('score-' + vehicle + '-body').replaceChildren(rows);
+      message.textContent = entries.length ? '' : '还没有通关成绩。';
+      table.hidden = !entries.length;
     } catch {
-      if (request === boardRequest) $('score-board-message').textContent = '暂时无法读取排行榜，点「刷新」重试。';
+      if (request === boardRequest) message.textContent = '暂时无法读取，点「刷新」重试。';
     }
+  }
+
+  function refreshBoard() {
+    const request = ++boardRequest;
+    $('score-board-refresh').hidden = !apiBase;
+    $('score-online').hidden = Boolean(apiBase);
+    $('score-columns').hidden = !apiBase;
+    if (!apiBase) {
+      $('score-board-message').textContent = '在联网赛道设置昵称，即可参加排名。';
+      return;
+    }
+    return Promise.all(Object.keys(VEHICLES).map(vehicle => refreshCategory(vehicle, request)));
   }
 
   function updateRetryButtons() {
@@ -226,14 +240,23 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
     const current = resultRun?.runId === record.runId ? resultRun : null;
     if (current) resultText(current, '正在提交本次用时…');
     try {
-      const { player, rank } = await api('runs/finish', { runId: record.runId, elapsedMs: record.elapsedMs });
+      const { player, vehicle, bestMs, rank } = await api('runs/finish', { runId: record.runId, elapsedMs: record.elapsedMs });
       pending.delete(record.runId);
-      // A slower response from an earlier race must not replace a newer best.
       if (profile) {
-        profile.bestMs = Math.min(profile.bestMs ?? Infinity, player.bestMs);
+        // Finishes from consecutive runs may arrive out of order.
+        profile.bests ??= {};
+        for (const category of Object.keys(VEHICLES)) {
+          const best = player.bests?.[category];
+          if (best != null) profile.bests[category] = Math.min(profile.bests[category] ?? Infinity, best);
+        }
         displayProfile();
       }
-      if (current) resultText(current, '成绩已保存 · 个人最快 ' + time(player.bestMs) + ' · 第 ' + rank + ' 名');
+      if (current) {
+        const status = Object.hasOwn(VEHICLES, vehicle) && bestMs != null && rank != null
+          ? VEHICLES[vehicle] + '榜 · 个人最快 ' + time(bestMs) + ' · 第 ' + rank + ' 名'
+          : '未能确认本次成绩的车型，请刷新排行榜查看。';
+        resultText(current, status);
+      }
       refreshBoard();
     } catch (error) {
       record.failed = !error.status || error.status >= 500 || error.status === 429 || error.status === 408;
@@ -250,13 +273,13 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
     for (const record of pending.values()) if (record.failed) submit(record);
   }
 
-  function beginRun() {
+  function beginRun(vehicle) {
     abandonRun();
-    const run = { cancelled: false, runId: null };
+    const run = { vehicle, cancelled: false, runId: null };
     activeRun = run;
-    if (!apiBase) return;
+    if (!apiBase || !Object.hasOwn(VEHICLES, vehicle)) return;
     run.ticket = (profileKnown ? Promise.resolve(profile) : readProfile())
-      .then(player => player && !run.cancelled ? api('runs', {}) : { guest: true })
+      .then(player => player && !run.cancelled ? api('runs', { vehicle }) : { guest: true })
       .catch(() => ({ unavailable: true }));
   }
 
@@ -272,6 +295,10 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
     if (!run) return;
     activeRun = null;
     resultRun = run;
+    if (!Object.hasOwn(VEHICLES, run.vehicle)) {
+      resultText(run, '轧路车模式不计入排行榜。');
+      return;
+    }
     if (!apiBase) {
       resultText(run, '本局为离线试玩。');
       return;
@@ -290,6 +317,7 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
   }
 
   async function init() {
+    try { sessionStorage.removeItem('ri-rank.pending.v1'); } catch { /* Storage is optional. */ }
     const target = new URL(onlineUrl, document.baseURI);
     target.hash = 'leaderboard';
     $('score-static-link').href = $('score-online').href = target.href;

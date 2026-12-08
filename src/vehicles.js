@@ -13,7 +13,7 @@ const up = new THREE.Vector3(0, 1, 0);
 const point = (p) => new THREE.Vector3(...p);
 
 // Rigid painted parts share one mesh so the tiny spokes and frame details are inexpensive.
-function parts() {
+export function parts() {
   const pieces = [];
   function add(geometry, tint) {
     if (geometry.index) {
@@ -159,7 +159,7 @@ function buildScooter(root) {
   p.pipe([-.272,1.016,-.398],[.272,1.016,-.398],.022,color.alloy);
   for (const s of [-1,1]) {
     p.pipe([s*.203,1.016,-.398],[s*.30,1.017,-.37],.026,color.rubber);
-    p.pipe([s*.177,1.049,-.426],[s*.232,1.193,-.441],.009,color.dark);
+    p.pipe([s*.132,1.04,-.426],[s*.232,1.193,-.441],.009,color.dark);
     p.oval([s*.239,1.204,-.447],[.045,.028,.016],color.dark);
     p.oval([s*.239,1.204,-.436],[.035,.021,.009],color.metal);
   }
@@ -192,8 +192,8 @@ function articulatedLeg(root, side, hipY, hipZ, thighLength, calfLength) {
   };
 }
 
-function student(root, electric, walking = false) {
-  const p = parts();
+function student(root, electric, walking, exteriorMeshes) {
+  const p = parts(), forearms = parts();
   const hipY = walking ? .882 : electric ? .838 : .977;
   const hipZ = walking ? .035 : electric ? .251 : .163;
   const shoulderY = hipY + .416, shoulderZ = walking ? -.025 : electric ? .115 : -.126;
@@ -214,9 +214,9 @@ function student(root, electric, walking = false) {
       wrist = s < 0 ? [-.34,1.036,-.348] : [.207,.925,.095];
     }
     p.pipe(shoulder,elbow,.087,color.jacket,.054,10);
-    p.oval(elbow,[.053,.053,.053],color.jacket);
-    p.pipe(elbow,wrist,.055,color.jacket,.037,10);
-    p.oval([wrist[0],wrist[1]-.003,wrist[2]-.025],[.041,.032,.049],color.skin);
+    forearms.oval(elbow,[.053,.053,.053],color.jacket);
+    forearms.pipe(elbow,wrist,.055,color.jacket,.037,10);
+    forearms.oval([wrist[0],wrist[1]-.003,wrist[2]-.025],[.041,.032,.049],color.skin);
     p.pipe([s*.12,shoulderY+.049,shoulderZ+.035],[s*.124,shoulderY-.065,shoulderZ-.102],.017,color.strap);
     p.pipe([s*.124,shoulderY-.065,shoulderZ-.102],[s*.154,hipY+.13,hipZ-.018],.014,color.strap);
   }
@@ -243,10 +243,14 @@ function student(root, electric, walking = false) {
       p.oval([s*.125,.414,-.107],[.05,.043,.09],color.shoe);
     }
   }
-  p.finish(root);
+  exteriorMeshes.push(p.finish(root));
+  forearms.finish(root);
   if(electric && !walking)return [];
+  const legsGroup=new THREE.Group();
+  root.add(legsGroup);
+  exteriorMeshes.push(legsGroup);
   return [-1,1].map(side=>{
-    const leg=articulatedLeg(root,side,hipY,hipZ,walking?.436:.355,walking?.44:.355);
+    const leg=articulatedLeg(legsGroup,side,hipY,hipZ,walking?.436:.355,walking?.44:.355);
     if(walking) return (angle, amplitude) => {
       const phase=angle+(side<0?Math.PI:0);
       // The raised foot travels forwards while the planted one moves backwards.
@@ -267,14 +271,15 @@ export function createVehicle(type, { rider = true } = {}) {
   const { wheels, crank } = electric ? buildScooter(body) : buildBicycle(body);
   const seated = new THREE.Group();
   body.add(seated);
-  const legs = rider ? student(seated, electric) : [];
+  const exteriorMeshes=[];
+  const legs = rider ? student(seated, electric, false, exteriorMeshes) : [];
   let walker;
   let walkingLegs=[];
   if(electric && rider) {
     walker = new THREE.Group();
     walker.position.x=.6;
     body.add(walker);
-    walkingLegs=student(walker,true,true);
+    walkingLegs=student(walker,true,true,exteriorMeshes);
   }
   let crankAngle = .6, stepPhase=0, stride=0;
   function update(speed = 0, dt = 0, time = 0, steer = 0, pushing = false) {
@@ -295,5 +300,14 @@ export function createVehicle(type, { rider = true } = {}) {
     body.rotation.z = pushing ? 0 : steer * .105 * Math.min(1,v / 2.5);
   }
   update();
-  return { group, update };
+  function eyePosition(out, walkBlend) {
+    // Slightly behind the eyes, with a natural view of the actual grips and sleeves.
+    if(electric)out.set(.60*walkBlend,1.46+.046*walkBlend,.15-.035*walkBlend);
+    else out.set(0,1.54,.052);
+    return body.localToWorld(out);
+  }
+  function showExterior(visible) {
+    for(const object of exteriorMeshes)object.visible=visible;
+  }
+  return { group, update, eyePosition, showExterior };
 }

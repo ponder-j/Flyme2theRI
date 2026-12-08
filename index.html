@@ -37,14 +37,15 @@
         <div class="course-top">
           <div class="course-name"><span class="course-code">COURSE 01</span><h2>研究院小道</h2></div>
           <div class="course-tools">
-            <span class="weather"><i data-icon="sun"></i> 晴天</span>
+            <span class="weather" id="time-of-day" title="北京时间 06:00–18:00 为白天"><i data-icon="sun"></i> 白天</span>
             <button id="ride-help" class="touch-only" aria-label="玩法说明" title="玩法说明"><i data-icon="circle-help"></i></button>
-            <button id="view-toggle" aria-label="切换俯视视角" title="切换俯视视角"><i data-icon="layers-2"></i></button>
+            <button id="view-toggle" data-view="preview" aria-label="切换到正俯视预览" title="切换到正俯视预览"><i data-icon="layers-2"></i></button>
             <button id="expand" aria-label="全屏赛道" title="全屏赛道"><i data-icon="maximize"></i></button>
           </div>
         </div>
         <div class="scene" id="scene">
           <canvas id="viewport" tabindex="0" aria-label="研究院三维骑行赛道"></canvas>
+          <div id="race-countdown" class="race-countdown" role="status" aria-live="polite" aria-atomic="true" hidden></div>
           <button id="view-chip" class="view-chip" disabled><span class="led"></span><span id="view-label">赛道预览</span><span id="quick-pause" hidden><i data-icon="pause"></i></span></button>
           <div class="scene-actions">
             <button id="touch-flight" class="touch-only touch-flight" hidden><i data-icon="feather"></i>腾空</button>
@@ -113,6 +114,10 @@
             <span class="vehicle-art" id="scooter-art"></span>
             <span class="vehicle-info"><b>电瓶车</b><span>限速 <strong>15</strong> km/h</span></span><span class="radio"></span>
           </button>
+          <button class="vehicle" data-vehicle="roller" aria-pressed="false">
+            <span class="vehicle-art" id="roller-art"></span>
+            <span class="vehicle-info"><b>轧路车</b><span>自由碾压 <strong>5</strong> km/h</span></span><span class="radio"></span>
+          </button>
         </div>
         <div class="input-setting">
           <div class="pedal-setting" id="pedal-setting">
@@ -131,10 +136,22 @@
           <h2 id="score-board-title"><i data-icon="trophy"></i>赛道排行榜</h2>
           <button type="button" id="score-board-refresh" class="score-link">刷新</button>
         </div>
-        <p id="score-board-summary" class="score-explanation">前 20 位 · 按个人最短用时排名，同用时并列。</p>
-        <p id="score-board-me" class="score-personal" hidden></p>
+        <p id="score-board-summary" class="score-explanation">每榜前 20 位，按个人最短用时排名，同用时并列。</p>
         <p id="score-board-message" role="status"></p>
-        <table id="score-table" aria-labelledby="score-board-title" hidden><thead><tr><th scope="col">名次</th><th scope="col">骑手</th><th scope="col">最短用时</th></tr></thead><tbody id="score-board-body"></tbody></table>
+        <div class="score-columns" id="score-columns">
+          <section class="score-category" aria-labelledby="score-bike-title">
+            <h3 id="score-bike-title">自行车榜</h3>
+            <p id="score-bike-me" class="score-personal" hidden></p>
+            <p id="score-bike-message" class="score-lane-status" role="status"></p>
+            <table id="score-bike-table" class="score-table" aria-labelledby="score-bike-title" hidden><thead><tr><th scope="col">名次</th><th scope="col">骑手</th><th scope="col">最短用时</th></tr></thead><tbody id="score-bike-body"></tbody></table>
+          </section>
+          <section class="score-category" aria-labelledby="score-scooter-title">
+            <h3 id="score-scooter-title">电瓶车榜</h3>
+            <p id="score-scooter-me" class="score-personal" hidden></p>
+            <p id="score-scooter-message" class="score-lane-status" role="status"></p>
+            <table id="score-scooter-table" class="score-table" aria-labelledby="score-scooter-title" hidden><thead><tr><th scope="col">名次</th><th scope="col">骑手</th><th scope="col">最短用时</th></tr></thead><tbody id="score-scooter-body"></tbody></table>
+          </section>
+        </div>
         <a id="score-online" class="score-link" hidden>前往联网赛道 <i data-icon="arrow-up-right"></i></a>
         <button type="button" id="score-retry-board" class="score-link" hidden>重试未提交成绩</button>
       </section>
@@ -162,7 +179,8 @@
     <li><b>转弯与掉头</b><p><span class="keyboard-only">按住 ← → 或 A、D 转动车头，车辆沿车头方向前进。</span><span class="touch-only">左手按住「左转」或「右转」，同时用右手加速。手指横滑到另一侧就能换方向。</span>刹停后也能转身，再次加速就能骑回刚经过的位置。</p></li>
     <li><b>通过路障</b><p>左侧灌木封路，右侧树林留有一条小径。靠近路障后<span class="keyboard-only">连按空格</span><span class="touch-only">连点「撞击」</span>，石墩撞 4 下、告示牌撞 3 下。破坏状态会保留到本局结束，下一局开始时复原。</p></li>
     <li><b>breaking bad!</b><p>单局内击碎全部 7 个石墩即可解锁。可以掉头补上遗漏的石墩，车库会记录本局击碎了哪几个。成就解锁后会保存在本机。</p></li>
-    <li><b>进入研究院</b><p>留意橙色巡逻光束，在扫描值填满前离开，穿过路障后驶入终点旗门。每通关 3 次可得 1 次腾空，骑行时<span class="keyboard-only">按 F</span><span class="touch-only">点「腾空」</span>使用。</p></li>
+    <li><b>进入研究院</b><p>石墩后两辆小车会挡路，擦过车身会留下刮痕。留意橙色巡逻光束，在扫描值填满前离开，驶入终点旗门。每通关 3 次可得 1 次腾空，骑行时<span class="keyboard-only">按 F</span><span class="touch-only">点「腾空」</span>使用。</p></li>
+    <li><b>轧路车</b><p>用油门驱动钢轮，最高 5 km/h，可碾平沿途地形和物件。自由碾压不参与竞速排名。暂停后可返回车库，开始新局会复原场景。</p></li>
   </ol>
   <button class="primary" id="got-it">返回赛道 <i data-icon="arrow-right"></i></button>
 </dialog>

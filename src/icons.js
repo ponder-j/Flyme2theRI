@@ -27,6 +27,8 @@ import map from 'lucide-static/icons/map.svg?raw';
 import check from 'lucide-static/icons/check.svg?raw';
 import footprints from 'lucide-static/icons/footprints.svg?raw';
 import trophy from 'lucide-static/icons/trophy.svg?raw';
+import eye from 'lucide-static/icons/eye.svg?raw';
+import moon from 'lucide-static/icons/moon.svg?raw';
 
 const shapes = {
   'volume-x': volumeX,
@@ -58,6 +60,8 @@ const shapes = {
   'check': check,
   'footprints': footprints,
   'trophy': trophy,
+  'eye': eye,
+  'moon': moon,
 };
 
 export function icon(name) {

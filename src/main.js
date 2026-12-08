@@ -1,6 +1,6 @@
 import './style.css';
 import { createGame } from './game.js';
-import { CURB_SPEED, curbZAt } from './course.js';
+import { CURB_SPEED, outerCurbDistance } from './course.js';
 import { createView } from './render.js';
 import { fillIcons, icon } from './icons.js';
 import { bindActionButton, bindTouchControls } from './touch.js';
@@ -13,6 +13,7 @@ const canvas = $('viewport');
 const course = $('course');
 const layer = $('result-layer');
 const notice = $('scene-notice');
+const countdownBanner = $('race-countdown');
 const keys = new Set();
 const throttle = $('throttle');
 const touchInput = matchMedia('(any-pointer: coarse), (max-width: 740px)');
@@ -78,7 +79,7 @@ function updateTouchAction() {
   const obstacle = state.blockedBy === 'barrier' || state.blockedBy === 'sign';
   let action = 'pedal';
   if (obstacle) action = 'strike';
-  else if (state.vehicle === 'scooter') action = state.pushing ? 'walk' : 'gas';
+  else if (state.vehicle !== 'bike') action = state.pushing ? 'walk' : 'gas';
   if (action === displayedAction) return;
   displayedAction = action;
   if (action !== 'gas') touch.release('gas');
@@ -95,8 +96,8 @@ function updatePushControls() {
   $('push-mode').setAttribute('aria-pressed', Boolean(state.pushing));
   $('push-label').textContent = state.pushing ? '重新上车' : '下车推行';
   updateTouchAction();
-  throttle.disabled = Boolean(state.pushing);
-  if (state.phase === 'playing') $('view-label').textContent = state.pushing ? '推行中' : '骑行中';
+  throttle.disabled = state.pushing || state.phase === 'countdown';
+  if (state.phase === 'playing') $('view-label').textContent = state.vehicle === 'roller' ? '自由碾压' : state.pushing ? '推行中' : '骑行中';
 }
 
 function updateAchievement() {
@@ -119,29 +120,35 @@ function curbHint() {
 function showPhase(detail = {}) {
   const phase = state.phase;
   const playing = phase === 'playing';
+  const counting = phase === 'countdown';
   const ready = phase === 'ready';
   const paused = phase === 'paused';
   document.body.dataset.phase = phase;
-  $('view-label').textContent = ({ready:'赛道预览', playing:'骑行中', paused:'已暂停', won:'已抵达', caught:'已抓拍'})[phase];
-  $('view-chip').disabled = !playing;
-  $('view-chip').setAttribute('aria-label', playing ? '暂停骑行' : $('view-label').textContent);
-  $('quick-pause').hidden = !playing;
-  $('start').innerHTML = '<span>' + icon(playing ? 'pause' : 'play') +
-    (playing ? '暂停骑行' : paused ? '继续骑行' : ready ? '开始骑行' : '再次挑战') + '</span>' + icon('arrow-up-right');
+  $('view-label').textContent = ({ready:'赛道预览', countdown:'准备出发', playing:'骑行中', paused:'已暂停', won:'已抵达', caught:'已抓拍'})[phase];
+  $('view-chip').disabled = !playing && !counting;
+  $('view-chip').setAttribute('aria-label', playing || counting ? '暂停骑行' : $('view-label').textContent);
+  $('quick-pause').hidden = !playing && !counting;
+  const startText = {
+    ready: state.vehicle === 'roller' ? '开始碾压' : '开始骑行', playing: '暂停骑行',
+    countdown: '暂停骑行', paused: '继续骑行', won: '再次挑战', caught: '再次挑战',
+  }[phase];
+  $('start').innerHTML = '<span>' + icon(playing || counting ? 'pause' : 'play') +
+    startText + '</span>' + icon('arrow-up-right');
   for (const button of document.querySelectorAll('[data-vehicle]')) {
     const active = button.dataset.vehicle === state.vehicle;
     button.classList.toggle('selected', active);
     button.setAttribute('aria-pressed', active);
     button.disabled = !ready;
   }
-  const scooter = state.vehicle === 'scooter';
-  $('pedal-setting').hidden = scooter;
-  $('throttle-setting').hidden = !scooter;
+  const motorized = state.vehicle !== 'bike';
+  $('pedal-setting').hidden = motorized;
+  $('throttle-setting').hidden = !motorized;
   updatePushControls();
   updateAchievement();
-  $('touch-controls').hidden = !playing;
-  $('flight').hidden = !playing || !state.charges;
-  $('touch-flight').hidden = !playing || !state.charges;
+  $('touch-controls').hidden = !playing && !counting;
+  $('touch-controls').inert = counting;
+  $('flight').hidden = !playing || !state.charges || state.vehicle === 'roller';
+  $('touch-flight').hidden = $('flight').hidden;
   $('reward-count').textContent = state.wins % 3 + ' / 3';
   document.querySelectorAll('.reward-track b').forEach((bar, i) => bar.classList.toggle('filled', i < state.wins % 3));
   $('reward-caption').textContent = state.wins
@@ -162,6 +169,17 @@ function showPhase(detail = {}) {
   updateHud();
 }
 
+function showCountdown(text) {
+  const banner = countdownBanner;
+  banner.textContent = text;
+  banner.classList.toggle('go', text === 'GO!');
+  banner.hidden = false;
+  if (!matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    banner.getAnimations().forEach(animation => animation.cancel());
+    banner.animate([{scale:1.22, opacity:.55}, {scale:1,opacity:1}], {duration:240, easing:'ease-out'});
+  }
+}
+
 function handleEvent(name, data = {}) {
   view?.effect(name, data);
   switch (name) {
@@ -169,13 +187,27 @@ function handleEvent(name, data = {}) {
       beep(420, 0.06);
       showPhase();
       break;
-    case 'start':
-      keys.clear(); touch.clear();
-      leaderboard.beginRun();
-      if (touchInput.matches && state.vehicle === 'scooter') setThrottle(0);
+    case 'countdown':
+      keys.clear(); touch.clear(); notice.hidden = true;
       $('achievement-toast').hidden = true;
       showPhase();
-      if (touchInput.matches) notify(state.vehicle === 'bike' ? '左手转向，右手连点「蹬车」加速。' : '按住「加油」起步，松开收油，到路缘前点「下车推行」。', 3);
+      focusCourse();
+      showCountdown(String(data.number));
+      beep(390, .09);
+      break;
+    case 'countdown-tick':
+      showCountdown(String(data.number));
+      beep(390, .09);
+      break;
+    case 'start':
+      keys.clear(); touch.clear();
+      if (touchInput.matches && state.vehicle !== 'bike') setThrottle(0);
+      leaderboard.beginRun(state.vehicle);
+      $('achievement-toast').hidden = true;
+      showPhase();
+      showCountdown('GO!');
+      if (state.vehicle === 'roller') notify(touchInput.matches ? '按住「加油」碾平沿途物件，左手转向。' : '按住 ↑ 加油，驶过物件即可压平。', 3);
+      else if (touchInput.matches) notify(state.vehicle === 'bike' ? '左手转向，右手连点「蹬车」加速。' : '按住「加油」起步，松开收油，到路缘前点「下车推行」。', 3);
       else notify(state.vehicle === 'bike' ? '连按空格加速，达到 20 km/h 冲坎。' : '推高油门出发，到路缘前按 E 下车。', 3);
       beep(460, 0.09); beep(700, 0.14, 'sine', 0.05, 700, 0.12);
       focusCourse();
@@ -184,6 +216,8 @@ function handleEvent(name, data = {}) {
     case 'pause':
     case 'resume':
       keys.clear(); touch.clear(); notice.hidden = true;
+      countdownBanner.hidden = true;
+      if (name === 'resume' && state.phase === 'countdown') showCountdown(String(Math.ceil(state.countdownLeft - 1e-8)));
       if (name === 'reset') {
         $('achievement-toast').hidden = true;
         leaderboard.abandonRun();
@@ -203,6 +237,10 @@ function handleEvent(name, data = {}) {
     case 'dismount': updatePushControls(); notify('已下车，扶车步行中。可转向或刹停。'); break;
     case 'remount': updatePushControls(); notify(touchInput.matches ? '已上车，按住「加油」继续。' : '已上车，油门接管。'); break;
     case 'vegetation-blocked': notify('前方无法通行，按住方向键转动车头。', 2); break;
+    case 'car-scrape': beep(210,.18,'sawtooth',.03,82); notify('刮蹭到' + (data.index === 0 ? '蓝色' : '橙色') + '小车，车身留下了擦痕。', 2.5); break;
+    case 'roll-stone': updateAchievement(); notify('石墩已压平 · 本局 ' + state.smashedCount + ' / 7'); break;
+    case 'roll-sign': notify('告示牌已压平'); break;
+    case 'roll-scanner': notify('巡逻灯已压平'); break;
     case 'barrier-blocked': notify(touchInput.matches ? '轻点撞击键砸开石墩，或转向右侧小径。' : '石墩挡路，连按空格撞击，或转向右侧小径。', 3); break;
     case 'sign-blocked': notify(touchInput.matches ? '告示牌挡路，轻点撞击键。' : '告示牌挡路，连按空格撞击。', 3); break;
     case 'sign-strike': beep(270, 0.1, 'triangle', 0.07, 95); notify('撞击告示牌 · 剩余 ' + data.hp + ' 下', 1.25); break;
@@ -237,7 +275,8 @@ function updateHud() {
   $('speed').textContent = value;
   $('elapsed').textContent = formatTime(state.elapsed);
   const warning = state.inBeam || state.exposure > 0.01;
-  $('scan-text').textContent = state.phase === 'caught' ? '已抓拍' : state.inBeam ? '扫描中' : warning ? '正在脱离' : '安全';
+  $('scan-text').textContent = state.vehicle === 'roller' ? (state.scannerCrushed ? '已压平' : '自由模式') :
+    state.phase === 'caught' ? '已抓拍' : state.inBeam ? '扫描中' : warning ? '正在脱离' : '安全';
   $('scan-led').style.backgroundColor = $('scan-text').style.color = warning ? '#ffaa76' : 'var(--acid)';
   $('scan-bar').parentElement.hidden = !warning;
   $('scan-bar').style.transform = 'scaleX(' + state.exposure + ')';
@@ -253,15 +292,17 @@ function updateHud() {
 
 function mainAction() {
   if (document.querySelector('dialog[open]')) return;
-  if (state.phase === 'playing') game.pause();
+  if (state.phase === 'playing' || state.phase === 'countdown') game.pause();
   else if (state.phase === 'paused') game.resume();
-  else leaderboard.requestStart(game.start);
+  else if (state.vehicle === 'roller') game.prepareStart();
+  else leaderboard.requestStart(game.prepareStart);
 }
 function tryFlight() {
+  if (state.vehicle === 'roller') return;
   if (game.fly() || state.phase !== 'playing' || state.flying) return;
   if (state.pushing) notify('上车后可使用腾空。');
   else if (state.vehicle === 'scooter' && state.charges &&
-           (!state.curbCleared || state.z >= curbZAt(state.x) - 0.78)) notify('先下车推上路缘石，再使用腾空。');
+           (!state.curbCleared || outerCurbDistance(state.x, state.z) <= 0.78)) notify('先下车推上路缘石，再使用腾空。');
   else notify('每通关 3 次可获得 1 次腾空。', 2);
 }
 function togglePush() {
@@ -325,7 +366,7 @@ $('sound').addEventListener('click', async () => {
   if (audible) beep(620);
 });
 function openHelp() {
-  resumeAfterHelp = state.phase === 'playing';
+  resumeAfterHelp = state.phase === 'playing' || state.phase === 'countdown';
   if (resumeAfterHelp) game.pause();
   help.showModal();
   $('close-help').focus();
@@ -342,14 +383,22 @@ help.addEventListener('close', () => {
   if (resumeAfterHelp && state.phase === 'paused' && !document.hidden) game.resume();
   resumeAfterHelp = false;
 });
-bindActionButton($('view-toggle'), () => {
-  const overhead = view?.toggleView();
-  const label = overhead ? '切换立体视角' : '切换俯视视角';
-  $('view-toggle').innerHTML = icon(overhead ? 'map' : 'layers-2');
-  $('view-toggle').title = label;
-  $('view-toggle').setAttribute('aria-label', label);
-  $('view-toggle').setAttribute('aria-pressed', Boolean(overhead));
-});
+const viewChoices = {
+  preview: { symbol: 'layers-2', label: '切换到正俯视预览' },
+  overhead: { symbol: 'map', label: '切换到立体俯视预览' },
+  first: { symbol: 'bike', label: '当前为第一人称，切换到第三人称', text: '第三人称' },
+  third: { symbol: 'eye', label: '当前为第三人称，切换到第一人称', text: '第一人称' },
+};
+function showViewChoice(mode) {
+  const choice = viewChoices[mode];
+  const button = $('view-toggle');
+  button.dataset.view = mode;
+  button.innerHTML = icon(choice.symbol);
+  if (choice.text) button.append(document.createTextNode(choice.text));
+  button.title = choice.label;
+  button.setAttribute('aria-label', choice.label);
+}
+bindActionButton($('view-toggle'), () => view?.toggleView());
 bindActionButton($('expand'), async () => {
   if (document.fullscreenElement) await document.exitFullscreen();
   else if (course.classList.contains('expanded')) course.classList.remove('expanded');
@@ -368,7 +417,7 @@ window.addEventListener('keydown', event => {
   if (code === 'Escape') {
     if (course.classList.contains('expanded')) { course.classList.remove('expanded'); syncExpand(); }
     else if (state.phase === 'paused') game.resume();
-    else if (state.phase === 'playing') game.pause();
+    else if (state.phase === 'playing' || state.phase === 'countdown') game.pause();
     return;
   }
   if (code === 'Enter' && !event.repeat && !event.target.closest('button, input')) {
@@ -386,7 +435,7 @@ window.addEventListener('keydown', event => {
 window.addEventListener('keyup', event => keys.delete(event.code));
 function releaseInputs() {
   keys.clear(); touch.clear();
-  if (state.phase === 'playing') game.pause();
+  if (state.phase === 'playing' || state.phase === 'countdown') game.pause();
 }
 window.addEventListener('blur', releaseInputs);
 document.addEventListener('visibilitychange', () => { if (document.hidden) releaseInputs(); });
@@ -402,11 +451,12 @@ function frame(now) {
   const left = keys.has('KeyA') || keys.has('ArrowLeft') || touch.held('left');
   const right = keys.has('KeyD') || keys.has('ArrowRight') || touch.held('right');
   const brake = keys.has('ArrowDown') || keys.has('KeyS') || touch.held('brake');
-  if (state.phase === 'playing' && state.vehicle === 'scooter' && !state.pushing && (keys.has('ArrowUp') || touch.held('gas'))) {
+  if (state.phase === 'playing' && state.vehicle !== 'bike' && !state.pushing && (keys.has('ArrowUp') || touch.held('gas'))) {
     setThrottle(state.throttle + dt * 0.8);
   }
   const steer = Number(Boolean(right)) - Number(Boolean(left));
   game.update(dt, steer, brake);
+  if (!countdownBanner.hidden && state.phase === 'playing' && state.elapsed > .75) countdownBanner.hidden = true;
   if (state.phase === 'playing') updateTouchAction();
   if (state.phase === 'playing' || state.phase === 'ready') visualTime += dt;
   view.render(dt, visualTime, steer);
@@ -417,7 +467,11 @@ function frame(now) {
 showPhase();
 leaderboard.init();
 try {
-  view = createView({ canvas, state, riderTag: $('rider-tag'), finishTag: $('finish-tag') });
+  view = createView({ canvas, state, riderTag: $('rider-tag'), finishTag: $('finish-tag'), onViewChange: showViewChoice,
+    onTimeChange(period) {
+      $('time-of-day').innerHTML = period === 'night' ? icon('moon') + ' 夜晚' : icon('sun') + ' 白天';
+    },
+  });
   requestAnimationFrame(frame);
 } catch (error) {
   console.error('无法初始化三维赛道', error);
