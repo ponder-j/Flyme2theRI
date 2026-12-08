@@ -6,7 +6,7 @@ const shanghaiHour = new Intl.DateTimeFormat('en-GB', {
 
 export function shanghaiLightPeriod(instant = Date.now()) {
   const hour = Number(shanghaiHour.format(instant));
-  return hour >= 6 && hour < 18 ? 'day' : 'night';
+  return hour >= 6 && hour < 17 ? 'day' : 'night';
 }
 
 function paintedSky(night) {
