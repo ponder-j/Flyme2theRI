@@ -2,7 +2,9 @@
 
 一款用 Three.js 制作的校园骑行小游戏。从林荫大道出发，越过路缘石、穿过石墩，在巡逻光束扫过之前骑进研究院。
 
-**[在线试玩](https://ponder-j.github.io/Flyme2theRI/)**
+**[进入联网赛道](https://154.94.237.139/ri/)** · [查看排行榜](https://154.94.237.139/ri/#leaderboard) · [单机版](https://ponder-j.github.io/Flyme2theRI/solo/)
+
+首次进入联网赛道可取一个公开昵称，也可以游客试玩。设置昵称后通关，服务器会为这位骑手保留最短用时，按毫秒排序，同用时并列。可以在车库修改昵称，已有成绩随昵称保留。骑手身份由当前浏览器的 Cookie 保存；清除站点数据或换浏览器后会使用新身份。单机版和以前保存在浏览器里的成绩仅用于个人记录。
 
 ## 骑行操作
 
@@ -29,7 +31,9 @@ npm ci
 npm run dev
 ```
 
-`npm test` 运行关卡测试。`npm run build` 生成可用浏览器离线打开的 `dist/index.html`。推送至 `main` 会触发测试、构建和 GitHub Pages 发布。
+`npm test` 运行关卡和触控测试。`npm run build` 生成可用浏览器离线打开的 `dist/index.html`。本地调试排行榜时，另一个终端执行 `python -m server.dev`（Python 3.10+）；Vite 将同源的 `/api/` 请求转发到本地的 8765 端口。`python -m unittest discover -s server` 运行排行榜测试。
+
+生产环境由 Nginx 提供 HTTPS 和游戏文件，Gunicorn 运行排行榜服务。部署配置位于 `deploy/`。程序从 `/srv/flyme-ri/current/` 运行，SQLite 数据独立保存在 `/var/lib/flyme-ri/scores.sqlite3`，由 `RI_DB_PATH` 指定。推送至 `main` 会测试并更新 GitHub Pages 的联网入口和单机版。
 
 ## 许可证
 

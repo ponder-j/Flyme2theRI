@@ -1,0 +1,158 @@
+import io
+import json
+from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from threading import Barrier
+import unittest
+from wsgiref.util import setup_testing_defaults
+
+from server.app import DAY_MS, LeaderboardApp
+
+
+class LeaderboardTests(unittest.TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.now = 1_800_000_000_000
+        self.path = Path(tmp.name) / "nested" / "scores.sqlite3"
+        self.app = LeaderboardApp(self.path, lambda: self.now)
+
+    def call(self, path, body=None, cookie="", **overrides):
+        env = {}
+        setup_testing_defaults(env)
+        env.update(PATH_INFO="/api/" + path, HTTP_HOST="ri.test", HTTP_COOKIE=cookie,
+                   HTTP_ORIGIN="https://ri.test")
+        env["wsgi.url_scheme"] = "https"
+        if body is not None:
+            data = json.dumps(body).encode()
+            env.update(REQUEST_METHOD="POST", CONTENT_TYPE="application/json", CONTENT_LENGTH=str(len(data)))
+            env["wsgi.input"] = io.BytesIO(data)
+        env.update(overrides)
+        response = {}
+
+        def start_response(status, headers):
+            response.update(status=int(status[:3]), headers=dict(headers))
+
+        result = json.loads(b"".join(self.app(env, start_response)))
+        return response["status"], result, response["headers"]
+
+    def create(self, name):
+        status, player, headers = self.call("profile", {"nickname": name})
+        self.assertEqual(status, 200, player)
+        return headers["Set-Cookie"].split(";")[0]
+
+    def run_id(self, cookie):
+        status, run, _ = self.call("runs", {}, cookie)
+        self.assertEqual(status, 200)
+        return run["runId"]
+
+    def finish(self, cookie, run, ms):
+        return self.call("runs/finish", {"runId": run, "elapsedMs": ms}, cookie)[:2]
+
+    def test_profiles_are_distinct_and_nicknames_are_normalized(self):
+        self.assertEqual(self.call("me")[1], {"player": None})
+        status, data, headers = self.call("profile", {"nickname": "  Ｌi 小林  "})
+        self.assertEqual((status, data["player"]), (200, {"nickname": "Li 小林", "bestMs": None}))
+        cookie = headers["Set-Cookie"]
+        for flag in ("Path=/", "HttpOnly", "SameSite=Lax", "Secure"):
+            self.assertIn(flag, cookie)
+        cookie = cookie.split(";")[0]
+        self.assertEqual(self.call("profile", {"nickname": "li 小林"})[:2][1]["error"], "nickname_taken")
+        self.assertEqual(self.call("me", cookie=cookie)[1], data)
+        self.assertEqual(self.call("me", cookie=cookie + "wrong")[1], {"player": None})
+        for bad in ("", "   ", "a" * 17, "a\u202eb", "\nname", None, []):
+            self.assertEqual(self.call("profile", {"nickname": bad})[0], 400)
+        self.assertEqual(self.call("runs", {})[0], 401)
+        self.assertEqual(self.call("leaderboard")[1], {"entries": [], "total": 0})
+
+    def test_best_ranking_ties_rename_and_restart(self):
+        alice, bob, charlie = (self.create(name) for name in ("Alice", "Bob", "Charlie"))
+        for cookie, ms in [(bob, 8000), (alice, 8000), (charlie, 9000), (bob, 15000)]:
+            ticket = self.run_id(cookie)
+            self.now += ms + 14000  # Pausing does not count against an elapsed run.
+            self.assertEqual(self.finish(cookie, ticket, ms)[0], 200)
+        board = self.call("leaderboard")[1]
+        self.assertEqual(board["total"], 3)
+        self.assertEqual([(r["rank"], r["nickname"], r["bestMs"]) for r in board["entries"]],
+                         [(1, "Alice", 8000), (1, "Bob", 8000), (3, "Charlie", 9000)])
+        self.assertEqual(self.call("profile", {"nickname": "Bob"}, alice)[0], 409)
+        self.assertEqual(self.call("profile", {"nickname": "雪"}, alice)[1]["player"]["bestMs"], 8000)
+        self.app = LeaderboardApp(self.path)
+        self.assertEqual(self.call("me", cookie=alice)[1]["player"], {"nickname": "雪", "bestMs": 8000})
+        self.assertEqual([r["nickname"] for r in self.call("leaderboard")[1]["entries"]], ["Bob", "雪", "Charlie"])
+
+    def test_run_ownership_time_bounds_and_retry(self):
+        alice, other = self.create("A"), self.create("B")
+        ticket = self.run_id(alice)
+        self.assertEqual(self.finish(other, ticket, 6000)[0], 404)
+        for bad in (True, -1, 12.5, 4499, DAY_MS + 1, "6000", 6000):
+            self.assertEqual(self.finish(alice, ticket, bad)[0], 400)
+        self.now += 9000
+        done = self.finish(alice, ticket, 7000)
+        self.assertEqual(done, (200, {"player": {"nickname": "A", "bestMs": 7000}, "rank": 1}))
+        self.assertEqual(self.finish(alice, ticket, 7000), done)
+        self.assertEqual(self.finish(alice, ticket, 6500)[0], 409)
+        ticket = self.run_id(alice)
+        self.now += DAY_MS + 1
+        self.assertEqual(self.finish(alice, ticket, 5000)[0], 410)
+        self.run_id(alice)
+        self.assertEqual(self.finish(alice, ticket, 5000)[0], 404)
+
+    def test_pagination_preserves_global_ties(self):
+        # Places 99--102 share a time. A page starting at position 101 must label it 99.
+        with closing(self.app.connect()) as db, db:
+            for i in range(104):
+                name = f"rider-{i:03}"
+                ms = 6000 + (98 if 98 <= i <= 101 else i)
+                db.execute("INSERT INTO players(session_hash, nickname, name_key, best_ms) VALUES (?, ?, ?, ?)",
+                           (name, name, name, ms))
+        first = self.call("leaderboard")[1]
+        self.assertEqual((len(first["entries"]), first["total"], first["entries"][-1]["rank"]), (100, 104, 99))
+        second = self.call("leaderboard", QUERY_STRING="offset=100")[1]
+        self.assertEqual([(row["nickname"], row["rank"]) for row in second["entries"]],
+                         [("rider-100", 99), ("rider-101", 99), ("rider-102", 103), ("rider-103", 104)])
+        after = self.call("leaderboard", QUERY_STRING="offset=101")[1]
+        self.assertEqual(after["entries"], second["entries"][1:])
+        beyond = self.call("leaderboard", QUERY_STRING="offset=10000")[1]
+        self.assertEqual(beyond, {"entries": [], "total": 104})
+        for query in ("offset=-1", "offset=", "offset=nan", "offset=2.5", "offset=0&offset=1",
+                      "offset=9223372036854775808"):
+            status, result, _ = self.call("leaderboard", QUERY_STRING=query)
+            self.assertEqual((status, result["error"]), (400, "invalid_offset"))
+
+    def test_concurrent_finishes_preserve_personal_best(self):
+        cookie = self.create("骑手")
+        runs = [(self.run_id(cookie), ms) for ms in (7800, 6200, 8500, 9400)]
+        self.now += 10000
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda run: self.finish(cookie, *run)[0], runs))
+        self.assertEqual(results, [200] * 4)
+        self.assertEqual(self.call("me", cookie=cookie)[1]["player"]["bestMs"], 6200)
+
+    def test_separate_workers_can_initialize_an_empty_database_together(self):
+        ready = Barrier(4)
+
+        def connect_worker(_):
+            worker = LeaderboardApp(self.path)
+            ready.wait()
+            worker.connect().close()
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(connect_worker, range(4)))
+        self.assertEqual(self.call("leaderboard")[1], {"entries": [], "total": 0})
+
+    def test_posts_are_json_size_limited_and_same_origin(self):
+        for overrides, status in [({"HTTP_ORIGIN": "https://elsewhere.test"}, 403),
+                                  ({"CONTENT_TYPE": "text/plain"}, 415),
+                                  ({"CONTENT_LENGTH": "3000"}, 413)]:
+            self.assertEqual(self.call("profile", {"nickname": "name"}, **overrides)[0], status)
+        self.assertEqual(self.call("profile", [])[0], 400)
+        self.assertEqual(self.call("profile", {}, **{"wsgi.input": io.BytesIO(b"{")})[0], 400)
+        self.assertEqual(self.call("leaderboard", {})[0], 405)
+        self.assertEqual(self.call("missing")[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

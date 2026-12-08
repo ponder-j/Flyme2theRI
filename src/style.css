@@ -182,6 +182,44 @@ dialog::backdrop { background: #12221b82; backdrop-filter: blur(4px); }
 .rules b { font-size: 14px; }
 .rules p { font-size: 12px; line-height: 1.8; margin-top: 3px; color: var(--muted); }
 dialog .primary { width: 100%; }
+.score-garage, .score-form-actions, .score-board-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.score-garage { border-top: 1px solid var(--edge); margin-top: 12px; padding-top: 5px; }
+.score-link { display: inline-flex; align-items: center; justify-content: center; gap: 5px; min-height: 34px; padding: 3px 0; border: 0; background: transparent; color: #43572f; font: inherit; font-weight: 650; font-size: 12px; text-decoration: underline; text-underline-offset: 3px; }
+.score-link:hover { color: var(--ink); }
+.score-link [data-icon] { width: 15px; height: 15px; }
+#score-garage-name { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+#score-board-open { flex-shrink: 0; }
+.score-dialog { max-height: 86dvh; overflow: auto; overscroll-behavior: contain; }
+.score-dialog .dialog-head > [data-icon] { width: 26px; height: 26px; color: #4a612e; }
+.score-explanation, #score-board-message, .score-personal, .score-error { font-size: 13px; line-height: 1.65; }
+.score-explanation, #score-board-message { color: var(--muted); }
+.score-field { display: block; font-weight: 700; font-size: 13px; margin-top: 20px; }
+#score-nickname { width: 100%; margin: 6px 0; padding: 10px 12px; font-size: 16px; color: var(--ink); background: white; border: 1px solid #9ca88e; border-radius: 5px; }
+.score-error { margin: 6px 0 0; color: #a3291e; }
+.score-error:empty, #score-result-status:empty, #score-board-message:empty { display: none; }
+.score-form-actions { margin-top: 18px; }
+.score-form-actions button { flex: 1; justify-content: center; min-height: 44px; }
+.score-result { margin-top: 7px; }
+body[data-phase="paused"] .score-result { display: none; }
+.score-result .score-link + .score-link { margin-left: 14px; }
+.score-board-heading { margin-top: 5px; }
+.score-personal { margin: 12px 0; padding: 8px 10px; background: #edf4dc; border-left: 3px solid #829e50; color: #324126; overflow-wrap: anywhere; }
+#score-board-message { margin-top: 12px; }
+#score-table { width: 100%; border-collapse: collapse; margin: 12px 0 2px; font-size: 14px; }
+#score-table th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; }
+#score-table td, #score-table th { padding: 8px 5px; border-bottom: 1px solid var(--edge); }
+#score-table th:first-child { width: 44px; }
+#score-table td:nth-child(2) { overflow-wrap: anywhere; }
+#score-table :is(th,td):last-child { text-align: right; white-space: nowrap; }
+#score-table td:first-child, #score-table td:last-child { font-family: var(--mono); font-size: 12px; }
+#score-table .score-mine { background: #edf4dc; font-weight: 700; }
+#score-pages { display: flex; align-items: center; justify-content: space-between; gap: 8px; position: sticky; top: -1px; background: var(--paper); border-bottom: 1px solid var(--edge); }
+#score-pages button:disabled { color: var(--muted); text-decoration: none; opacity: .65; }
+#score-page-range { font: 12px var(--mono); color: var(--muted); }
+@media (any-pointer: coarse), (max-width: 740px) {
+  .score-link { min-height: 44px; }
+  .score-dialog { padding: 15px; }
+}
 .touch-controls, .touch-only, .course-tools #ride-help { display: none; }
 .course:fullscreen, .course.expanded { border-radius: 0; width: 100%; height: 100%; }
 .course.expanded { position: fixed; z-index: 20; inset: 0; }

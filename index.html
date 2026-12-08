@@ -28,7 +28,7 @@
       <h1 title="Fly me to the RI (Research Institute)">Fly me to the <em>RI</em></h1>
       <p>冲上路缘石，穿过路障，避开巡逻光束，骑进研究院。</p>
     </div>
-    <div class="best-record"><span class="record-icon"><i data-icon="timer"></i></span><div><span class="micro">PERSONAL BEST</span><span class="best-label">最佳用时 <strong id="best">--:--.--</strong></span></div></div>
+    <div class="best-record"><span class="record-icon"><i data-icon="timer"></i></span><div><span class="micro">LOCAL BEST</span><span class="best-label">本机最佳 <strong id="best">--:--.--</strong></span></div></div>
   </div>
 
   <div class="console-grid">
@@ -54,7 +54,9 @@
         <div id="rider-tag" class="map-pin rider-pin"><i data-icon="navigation-2"></i><span>起点</span></div>
         <div id="scene-notice" role="status" class="scene-notice" hidden></div>
         <div class="layer" id="result-layer" hidden>
-          <div class="result-card"><span id="result-kicker" class="micro"></span><h2 id="result-title"></h2><p id="result-detail"></p><div class="result-actions"><button class="primary" id="result-go"></button><button class="secondary" id="result-garage">返回车库</button></div></div>
+          <div class="result-card"><span id="result-kicker" class="micro"></span><h2 id="result-title"></h2><p id="result-detail"></p>
+            <div class="score-result"><p id="score-result-status" role="status"></p><button type="button" class="score-link" id="score-board-result">查看排行榜</button><button type="button" class="score-link" id="score-retry-result" hidden>重试提交</button></div>
+            <div class="result-actions"><button class="primary" id="result-go"></button><button class="secondary" id="result-garage">返回车库</button></div></div>
         </div>
       </div>
       <div class="telemetry">
@@ -99,6 +101,11 @@
           </div>
         </div>
         <button id="start" class="primary"><span><i data-icon="play"></i> 开始骑行</span><i data-icon="arrow-up-right"></i></button>
+        <div class="score-garage">
+          <button type="button" id="score-name-edit" class="score-link" hidden><span id="score-garage-name">设置昵称</span></button>
+          <button type="button" id="score-board-open" class="score-link" hidden><i data-icon="trophy"></i>排行榜</button>
+          <a id="score-static-link" class="score-link" hidden><i data-icon="trophy"></i>联网排行榜 <i data-icon="arrow-up-right"></i></a>
+        </div>
       </section>
       <section class="reward">
         <div class="reward-inner"><div class="reward-icon"><i data-icon="feather"></i></div><div><span class="micro">FLIGHT REWARD</span><h2>腾空奖励</h2></div><span class="reward-count" id="reward-count">0 / 3</span></div>
@@ -119,6 +126,33 @@
     <p class="touch-only touch-guide">左手按住方向键转弯，右手连点蹬车或按住加油。遇到路障时连点「撞击」。</p>
   </section>
 </main>
+<dialog id="score-name-dialog" aria-labelledby="score-name-title" class="score-dialog">
+  <form id="score-name-form">
+    <div class="dialog-head"><i data-icon="bike"></i><button type="button" id="score-name-close" aria-label="关闭昵称设置"><i data-icon="x"></i></button></div>
+    <h2 id="score-name-title">取个骑手昵称</h2>
+    <p class="score-explanation">通关后，排行榜会展示你的昵称和最短用时。</p>
+    <label class="score-field" for="score-nickname">公开昵称</label>
+    <input id="score-nickname" name="nickname" type="text" required autocomplete="nickname" aria-describedby="score-name-note score-name-error">
+    <p class="score-explanation" id="score-name-note">1–16 个字符。这个浏览器会记住你的昵称。</p>
+    <p id="score-name-error" class="score-error" role="alert"></p>
+    <div class="score-form-actions"><button type="submit" class="primary" id="score-name-submit">保存昵称</button><button type="button" class="secondary" id="score-guest">游客试玩</button></div>
+  </form>
+</dialog>
+<dialog id="score-board-dialog" aria-labelledby="score-board-title" class="score-dialog">
+  <div class="dialog-head"><i data-icon="trophy"></i><button type="button" id="score-board-close" aria-label="关闭排行榜"><i data-icon="x"></i></button></div>
+  <div class="score-board-heading"><h2 id="score-board-title">赛道排行榜</h2><button type="button" id="score-board-refresh" class="score-link">刷新</button></div>
+  <p id="score-board-summary" class="score-explanation"></p>
+  <p id="score-board-me" class="score-personal" hidden></p>
+  <p id="score-board-message" role="status"></p>
+  <nav id="score-pages" aria-label="排行榜分页" hidden>
+    <button type="button" id="score-prev" class="score-link">上一页</button>
+    <span id="score-page-range" aria-live="polite"></span>
+    <button type="button" id="score-next" class="score-link">下一页</button>
+  </nav>
+  <table id="score-table" hidden><thead><tr><th scope="col">名次</th><th scope="col">骑手</th><th scope="col">最短用时</th></tr></thead><tbody id="score-board-body"></tbody></table>
+  <a id="score-online" class="score-link" hidden>前往联网排行榜 <i data-icon="arrow-up-right"></i></a>
+  <button type="button" id="score-retry-board" class="score-link" hidden>重试未提交成绩</button>
+</dialog>
 <dialog id="help-dialog">
   <div class="dialog-head"><span class="micro">RIDER HANDBOOK</span><button id="close-help" aria-label="关闭玩法说明"><i data-icon="x"></i></button></div>
   <h2>玩法说明</h2>

@@ -1,0 +1,7 @@
+[Unit]
+Description=Renew the RI Arcade HTTPS certificate
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/opt/flyme-ri-certbot/venv/bin/certbot renew --quiet --config-dir /etc/flyme-ri-acme --work-dir /var/lib/flyme-ri-acme --logs-dir /var/log/flyme-ri-acme --deploy-hook "/usr/bin/nginx -s reload"

@@ -25,7 +25,13 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm test
+      - run: python3 -B -m unittest discover -s server
       - run: npm run build
+      - name: Keep the solo edition and forward the main entrance to the ranked game
+        run: |
+          mkdir -p dist/solo
+          mv dist/index.html dist/solo/index.html
+          cp deploy/pages-entry.html dist/index.html
       - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
         with:
           path: dist

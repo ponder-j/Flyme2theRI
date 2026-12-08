@@ -1,0 +1,22 @@
+[Unit]
+Description=RI Arcade leaderboard
+After=network.target
+
+[Service]
+DynamicUser=yes
+StateDirectory=flyme-ri
+StateDirectoryMode=0700
+WorkingDirectory=/srv/flyme-ri/current/server
+Environment=RI_DB_PATH=/var/lib/flyme-ri/scores.sqlite3
+Environment=PYTHONDONTWRITEBYTECODE=1
+ExecStart=/usr/bin/gunicorn --bind 127.0.0.1:18746 --workers 2 --threads 2 --timeout 20 app:application
+Restart=on-failure
+RestartSec=2
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

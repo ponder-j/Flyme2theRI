@@ -4,6 +4,7 @@ import { CURB_SPEED, curbZAt } from './course.js';
 import { createView } from './render.js';
 import { fillIcons, icon } from './icons.js';
 import { bindActionButton, bindTouchControls } from './touch.js';
+import { createLeaderboard } from './leaderboard.js';
 
 const $ = id => document.getElementById(id);
 fillIcons();
@@ -17,6 +18,13 @@ const throttle = $('throttle');
 const touchInput = matchMedia('(any-pointer: coarse), (max-width: 740px)');
 const game = createGame({ onEvent: handleEvent });
 const { state } = game;
+const onlineUrl = 'https://154.94.237.139/ri/';
+const staticEdition = location.protocol === 'file:' || location.hostname.endsWith('.github.io');
+const leaderboard = createLeaderboard({
+  apiBase: staticEdition ? null : new URL('./api/', document.baseURI).href,
+  onlineUrl,
+  formatTime,
+});
 const touch = bindTouchControls($('touch-controls'), {
   tap: () => game.tap(),
   onGasRelease: () => setThrottle(0),
@@ -163,6 +171,7 @@ function handleEvent(name, data = {}) {
       break;
     case 'start':
       keys.clear(); touch.clear();
+      leaderboard.beginRun();
       if (touchInput.matches && state.vehicle === 'scooter') setThrottle(0);
       $('achievement-toast').hidden = true;
       showPhase();
@@ -175,7 +184,10 @@ function handleEvent(name, data = {}) {
     case 'pause':
     case 'resume':
       keys.clear(); touch.clear(); notice.hidden = true;
-      if (name === 'reset') $('achievement-toast').hidden = true;
+      if (name === 'reset') {
+        $('achievement-toast').hidden = true;
+        leaderboard.abandonRun();
+      }
       showPhase();
       if (name === 'resume') focusCourse();
       if (name === 'reset') $('start').focus({ preventScroll: true });
@@ -212,6 +224,8 @@ function handleEvent(name, data = {}) {
       if (name === 'caught') beep(490, 0.3, 'triangle', 0.07, 135);
       else [466, 587, 698, 932].forEach((pitch, i) => beep(pitch, 0.18, 'sine', 0.055, pitch, i * 0.1));
       showPhase(data);
+      if (name === 'won') leaderboard.finishRun(Math.round(state.elapsed * 1000));
+      else leaderboard.abandonRun();
       break;
   }
 }
@@ -238,7 +252,7 @@ function updateHud() {
 }
 
 function mainAction() {
-  if (help.open) return;
+  if (document.querySelector('dialog[open]')) return;
   if (state.phase === 'playing') game.pause();
   else if (state.phase === 'paused') game.resume();
   else game.start();
@@ -341,7 +355,7 @@ document.addEventListener('fullscreenchange', syncExpand);
 
 const rideKeys = ['KeyA', 'KeyD', 'KeyS', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Space', 'KeyE', 'KeyF'];
 window.addEventListener('keydown', event => {
-  if (help.open || event.metaKey || event.ctrlKey || event.altKey) return;
+  if (document.querySelector('dialog[open]') || event.metaKey || event.ctrlKey || event.altKey) return;
   const code = event.code;
   if (code === 'Escape') {
     if (course.classList.contains('expanded')) { course.classList.remove('expanded'); syncExpand(); }
@@ -393,6 +407,7 @@ function frame(now) {
 }
 
 showPhase();
+leaderboard.init();
 try {
   view = createView({ canvas, state, riderTag: $('rider-tag'), finishTag: $('finish-tag') });
   requestAnimationFrame(frame);
