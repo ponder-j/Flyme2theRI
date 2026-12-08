@@ -444,7 +444,7 @@ export function createView({canvas,state,riderTag,finishTag,onReady,onViewChange
     const v=vehicles[state.vehicle];
     for(const vehicle of Object.values(vehicles))vehicle.group.visible=vehicle===v;
     const roller = state.vehicle === 'roller';
-    if (roller && state.phase === 'playing') {
+    if (roller && !state.flying && (state.phase === 'playing' || state.phase === 'won')) {
       const crushed = world.crushAt(state.x,state.z,state.heading);
       if (crushed.changed) renderer.shadowMap.needsUpdate = true;
       const drum = drumFootprint(state.x,state.z,state.heading);
@@ -458,7 +458,8 @@ export function createView({canvas,state,riderTag,finishTag,onReady,onViewChange
     }
     world.setCarScuffs(state.carScuffs);
     const surface = roller ? world.rollerGroundAt : groundHeightAt;
-    v.group.position.set(state.x,(roller ? surface(state.x,state.z) : state.y)+.026,state.z);
+    const lift = state.flightHeight;
+    v.group.position.set(state.x,(roller ? surface(state.x,state.z) + lift : state.y)+.026,state.z);
     v.group.rotation.y=state.heading??START.heading;
     v.update(state.speed,move,time,steer,state.pushing);
     const heading=v.group.rotation.y;
@@ -468,7 +469,6 @@ export function createView({canvas,state,riderTag,finishTag,onReady,onViewChange
       const x=state.x-Math.sin(heading)*1.66,z=state.z-Math.cos(heading)*1.66;
       marker.position.set(x,surface(x,z)+.064,z);marker.rotation.y=heading;
     }
-    const lift=state.flightHeight||0;
     contact.position.set(state.x+lift*.18,surface(state.x,state.z)+.052,state.z-lift*.12);
     contact.rotation.y=v.group.rotation.y;
     walkerShadow.visible=Boolean(state.pushing);

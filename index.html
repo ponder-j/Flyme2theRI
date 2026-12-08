@@ -48,7 +48,7 @@
           <div id="race-countdown" class="race-countdown" role="status" aria-live="polite" aria-atomic="true" hidden></div>
           <button id="view-chip" class="view-chip" disabled><span class="led"></span><span id="view-label">赛道预览</span><span id="quick-pause" hidden><i data-icon="pause"></i></span></button>
           <div class="scene-actions">
-            <button id="touch-flight" class="touch-only touch-flight" hidden><i data-icon="feather"></i>腾空</button>
+            <button id="touch-flight" class="touch-flight" hidden><i data-icon="feather"></i>腾空 <span id="flight-stock">×0</span></button>
             <button id="push-mode" class="push-mode" hidden><i data-icon="footprints"></i><span id="push-label">下车推行</span><kbd>E</kbd></button>
           </div>
           <div class="achievement-toast" id="achievement-toast" role="status" hidden><i data-icon="trophy"></i><span>成就解锁 <strong>breaking bad!</strong></span></div>
@@ -93,7 +93,7 @@
       </section>
       <section class="controls-panel" aria-label="操作速查">
         <div class="controls-title"><i data-icon="gamepad-2"></i><h2>操作指南</h2></div>
-        <div class="key-guide keyboard-only"><span><kbd>←</kbd> <kbd>→</kbd> 转向 / 掉头</span><span><kbd>SPACE</kbd> 蹬车 / 撞击</span><span><kbd>↓</kbd> 刹车</span><span><kbd>E</kbd> 推车 / 上车</span><span><kbd>F</kbd> 腾空</span><span><kbd>ESC</kbd> 暂停</span></div>
+        <div class="key-guide keyboard-only"><span><kbd>←</kbd> <kbd>→</kbd> 转向 / 掉头</span><span><kbd>SPACE</kbd> <kbd>W</kbd> <kbd>↑</kbd> 蹬车</span><span><kbd>SPACE</kbd> 撞击</span><span><kbd>↓</kbd> 刹车</span><span><kbd>E</kbd> 推车 / 上车</span><span><kbd>F</kbd> 腾空</span><span><kbd>ESC</kbd> 暂停</span></div>
         <p class="touch-only touch-guide">左手按住方向键转弯，右手连点蹬车或按住加油。遇到路障时连点「撞击」。</p>
       </section>
     </div>
@@ -121,11 +121,11 @@
         </div>
         <div class="input-setting">
           <div class="pedal-setting" id="pedal-setting">
-            <span class="keyboard-only"><i data-icon="keyboard"></i></span><span class="keyboard-only" id="pedal-tip">连按 <kbd>SPACE</kbd> 蹬车加速</span>
+            <span class="keyboard-only"><i data-icon="keyboard"></i></span><span class="keyboard-only" id="pedal-tip">连按 <kbd>SPACE</kbd>、<kbd>W</kbd> 或 <kbd>↑</kbd> 蹬车</span>
             <span class="touch-only"><i data-icon="bike"></i></span><span class="touch-only">左手转向，右手连点「蹬车」加速。</span>
           </div>
           <div class="throttle-setting" id="throttle-setting" hidden>
-            <div class="keyboard-only"><label for="throttle"><i data-icon="sliders-horizontal"></i> 油门推子 <output id="throttle-value">0%</output></label><input type="range" id="throttle" min="0" max="100" value="0" step="1"></div>
+            <div class="keyboard-only"><label for="throttle"><i data-icon="mouse"></i>油门滚轮 <output id="throttle-value" for="throttle">0%</output></label><input type="range" id="throttle" min="0" max="100" value="0" step="1" aria-describedby="throttle-hint"><span id="throttle-hint">下滚加油，上滚收油</span></div>
             <div class="touch-only touch-setting"><i data-icon="zap"></i><span>左手转向，右手按住「加油」，松手收油。</span></div>
           </div>
         </div>
@@ -174,13 +174,14 @@
   <div class="dialog-head"><span class="micro">RIDER HANDBOOK</span><button id="close-help" aria-label="关闭玩法说明"><i data-icon="x"></i></button></div>
   <h2>玩法说明</h2>
   <ol class="rules">
-    <li><b>选车起步</b><p class="keyboard-only">起点在林荫大道上，车头正对石墩入口。自行车靠连按空格加速，最快 30 km/h。电瓶车用油门推子或 ↑ 加油，最高 15 km/h。按住 ↓ 刹车。</p><p class="touch-only">右手连点「蹬车」，点得越快加速越快，自行车最高 30 km/h。电瓶车按住「加油」提速至最高 15 km/h，松手收油。「刹车」按住就能更快停下。</p></li>
+    <li><b>选车起步</b><p class="keyboard-only">自行车连按空格、W 或 ↑ 蹬车，最高 30 km/h。电瓶车和轧路车可在骑行画面或油门控件上向下滚动加油，向上滚动收油，也可拖动滚轮或按住 ↑ 加油。按住 ↓ 刹车。</p><p class="touch-only">右手连点「蹬车」，点得越快加速越快，自行车最高 30 km/h。电瓶车按住「加油」提速至最高 15 km/h，松手收油。「刹车」按住就能更快停下。</p></li>
     <li><b>越过路缘石</b><p>自行车至少要以 20 km/h 冲上路缘石。<span class="keyboard-only">电瓶车到路缘前按 E 下车，扶车步行上坎，等整车上去后再按 E 上车。也可以点画面上的推车按钮。</span><span class="touch-only">电瓶车到路缘前点「下车推行」，等整车通过再点「重新上车」。</span></p></li>
     <li><b>转弯与掉头</b><p><span class="keyboard-only">按住 ← → 或 A、D 转动车头，车辆沿车头方向前进。</span><span class="touch-only">左手按住「左转」或「右转」，同时用右手加速。手指横滑到另一侧就能换方向。</span>刹停后也能转身，再次加速就能骑回刚经过的位置。</p></li>
     <li><b>通过路障</b><p>左侧灌木封路，右侧树林留有一条小径。靠近路障后<span class="keyboard-only">连按空格</span><span class="touch-only">连点「撞击」</span>，石墩撞 4 下、告示牌撞 3 下。破坏状态会保留到本局结束，下一局开始时复原。</p></li>
     <li><b>breaking bad!</b><p>单局内击碎全部 7 个石墩即可解锁。可以掉头补上遗漏的石墩，车库会记录本局击碎了哪几个。成就解锁后会保存在本机。</p></li>
-    <li><b>进入研究院</b><p>石墩后两辆小车会挡路，擦过车身会留下刮痕。留意橙色巡逻光束，在扫描值填满前离开，驶入终点旗门。每通关 3 次可得 1 次腾空，骑行时<span class="keyboard-only">按 F</span><span class="touch-only">点「腾空」</span>使用。</p></li>
-    <li><b>轧路车</b><p>用油门驱动钢轮，最高 5 km/h，可碾平沿途地形和物件。自由碾压不参与竞速排名。暂停后可返回车库，开始新局会复原场景。</p></li>
+    <li><b>进入研究院</b><p>石墩后两辆小车会挡路，擦过车身会留下刮痕。留意橙色巡逻光束，在扫描值填满前离开，驶入终点旗门。</p></li>
+    <li><b>腾空与续跳</b><p>每通关 3 次获得 1 次腾空，可以攒着用。三种车开跑后均可<span class="keyboard-only">按 F 或</span>点「腾空」起跳；推车时会自动上车。空中再触发一次即可续跳，每次消耗 1 次。</p></li>
+    <li><b>轧路车</b><p>用油门驱动钢轮，最高 5 km/h，可压平灌木和草丛。从任一方向通过两面终点旗之间就算通关，也会累计通关奖励。轧路车不参与竞速排名。</p></li>
   </ol>
   <button class="primary" id="got-it">返回赛道 <i data-icon="arrow-right"></i></button>
 </dialog>

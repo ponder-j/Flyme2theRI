@@ -9,19 +9,138 @@ function frames(game, count, steering = 0, brake = false) {
   for (let i = 0; i < count; i++) game.update(1 / 60, steering, brake);
 }
 
+function useLocalStorage(t, storage) {
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {configurable: true, value: storage});
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, 'localStorage', original);
+    else delete globalThis.localStorage;
+  });
+}
+
+test('earned flights stack across reloads and can be spent while pushing, airborne, and after landing', t => {
+  const saved = new Map();
+  useLocalStorage(t, {
+    getItem: key => saved.get(key) ?? null,
+    setItem: (key, value) => saved.set(key, value)
+  });
+  const rider = createGame();
+  for (let win = 1; win <= 9; win++) {
+    rider.start();
+    for (let frame = 0; frame < 900 && rider.state.phase === 'playing'; frame++) {
+      if (frame % 8 === 0) rider.tap();
+      rider.update(1 / 60);
+    }
+    assert.equal(rider.state.wins, win);
+    assert.equal(rider.state.charges, Math.floor(win / 3));
+  }
+  assert.equal(rider.fly(), false, 'a finished race cannot spend a charge');
+  const events = [];
+  const game = createGame({onEvent: (name, data) => events.push([name, data])});
+  const s = game.state;
+  assert.equal(s.charges, 3);
+  assert.equal(game.fly(), false);
+  game.choose('scooter');
+  game.setThrottle(1);
+  game.prepareStart();
+  assert.equal(game.fly(), false);
+  frames(game, 180);
+  for (let i = 0; i < 480 && s.blockedBy !== 'curb'; i++) game.update(1 / 60);
+  assert.equal(s.blockedBy, 'curb');
+  assert.equal(game.togglePush(), true);
+  assert.equal(game.fly(), true);
+  assert.equal(s.pushing, false);
+  assert.deepEqual(events.slice(-2), [['remount', undefined], ['flight', {remaining: 2, chained: false}]]);
+  frames(game, 30);
+  assert.ok(s.curbCleared && s.flightHeight > 0 && s.speed <= 15);
+  const midair = s.flightHeight;
+  game.pause();
+  frames(game, 30);
+  assert.equal(game.fly(), false);
+  assert.equal(s.flightHeight, midair);
+  assert.equal(s.charges, 2);
+  game.resume();
+  assert.equal(game.fly(), true);
+  assert.ok(Math.abs(s.flightHeight - midair) < 1e-8, 're-boost must begin at the existing altitude');
+  for (let frame = 0; frame < 132; frame++) {
+    game.update(1 / 60);
+    assert.ok(s.flightHeight <= 2.71 && s.speed <= 15);
+  }
+  assert.equal(s.flying, true, 're-boost extends the original 2.5 second flight');
+  frames(game, 20);
+  assert.equal(s.flightHeight, 0);
+  assert.equal(s.flying, false);
+  assert.equal(game.fly(), true);
+  assert.equal(game.fly(), false);
+  assert.deepEqual(events.filter(([name]) => name === 'flight').map(([,detail]) => detail), [
+    {remaining: 2, chained: false}, {remaining: 1, chained: true}, {remaining: 0, chained: false}
+  ]);
+  assert.equal(s.charges, 0);
+  assert.equal(createGame().state.charges, 0);
+});
+
+test('a stopped bike can fly over a stone and a captured rider keeps their unused charges', () => {
+  const game = createGame();
+  const s = game.state;
+  game.start();
+  Object.assign(s, {x: 0, z: -2.02, heading: 0, charges: 2, speed: 0});
+  game.update(1 / 60);
+  assert.equal(s.blockedBy, 'barrier');
+  assert.equal(game.fly(), true);
+  frames(game, 50);
+  assert.ok(s.z < -3.35 && s.flying && s.speed <= 30);
+  assert.ok(s.barrierHP.every(hp => hp === BARRIER_MAX_HP));
+  game.reset();
+  game.start();
+  Object.assign(s, {x: 0, z: -1.9, speed: 0});
+  frames(game, 720, 0, true);
+  assert.equal(s.phase, 'caught');
+  assert.equal(game.fly(), false);
+  assert.equal(s.charges, 1);
+});
+
+test('an airborne roller stays within the speed limit and only flattens objects after landing', () => {
+  const game = createGame();
+  const s = game.state;
+  game.choose('roller');
+  game.start();
+  Object.assign(s, {x: 3.97, z: -.7, heading: 0, speed: 0, charges: 1});
+  assert.equal(game.fly(), true);
+  for (let frame = 0; frame < 160; frame++) {
+    game.update(1 / 60);
+    assert.ok(s.speed <= 5);
+    assert.equal(s.rolledMask, 0);
+    assert.equal(s.signRolled, false);
+  }
+  assert.ok(s.z < -4 && !s.flying);
+  assert.equal(s.flightHeight, 0);
+  Object.assign(s, {z: -1.7});
+  game.update(1 / 60);
+  assert.ok(s.rolledMask && s.signRolled);
+});
+
+test('taking off from an elevated solid preserves the existing height', () => {
+  const g = createGame();
+  const s = g.state;
+  g.start();
+  Object.assign(s, {x: COURSE_CARS[0].x, z: COURSE_CARS[0].z, speed: 0, charges: 1});
+  g.update(1 / 60);
+  const roofHeight = s.y - groundHeightAt(s.x, s.z);
+  assert.ok(roofHeight > 1);
+  assert.equal(g.fly(), true);
+  assert.ok(Math.abs(s.flightHeight - roofHeight) < 1e-8);
+  g.update(1 / 60);
+  assert.ok(s.flightHeight > roofHeight);
+});
+
 test('the new season clears a legacy personal best once and preserves rewards and subsequent records', t => {
   const key = 'ri-arcade.progress.v1';
   const legacy = { wins: 5, charges: 1, bestTime: .5, breakingBad: true };
   const records = new Map([[key, JSON.stringify(legacy)]]);
   let writes = 0;
-  const original = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
-  Object.defineProperty(globalThis, 'localStorage', {configurable: true, value: {
+  useLocalStorage(t, {
     getItem: name => records.get(name) ?? null,
     setItem(name, value) { records.set(name, value); writes++; }
-  }});
-  t.after(() => {
-    if (original) Object.defineProperty(globalThis, 'localStorage', original);
-    else delete globalThis.localStorage;
   });
 
   const first = createGame().state;
@@ -98,19 +217,16 @@ test('roller throttle, steering and brakes work through planted ground and solid
   g.setThrottle(1);
   g.prepareStart();
   frames(g, 180);
-  s.charges = 1;
-  assert.equal(g.fly(), false);
-  assert.equal(s.charges, 1);
   assert.equal(g.togglePush(), false);
 
   let passedThroughBeam = false;
-  for (let i = 0; i < 36 * 60; i++) {
+  for (let i = 0; i < 32 * 60; i++) {
     g.update(1 / 60);
     assert.ok(s.speed <= 5);
     passedThroughBeam ||= inScanField(s.x, s.z, s.scanAngle);
   }
   assert.equal(s.speed, 5);
-  assert.ok(s.z < -18 && passedThroughBeam);
+  assert.ok(s.z < -14 && s.z > -18 && passedThroughBeam);
   assert.deepEqual([s.phase, s.wins, s.inBeam, s.exposure], ['playing', 0, false, 0]);
   assert.ok(s.rolledMask && s.smashedCount > 0);
   const flattened = s.barrierHP.map(hp => !hp);
@@ -142,6 +258,28 @@ test('roller throttle, steering and brakes work through planted ground and solid
   g.prepareStart();
   assert.deepEqual(s.barrierHP, Array(7).fill(BARRIER_MAX_HP));
   assert.deepEqual([s.rolledMask, s.signHP, s.signRolled], [0, SIGN_MAX_HP, false]);
+});
+
+test('roller needs only to cross between the finish flags, from either side', () => {
+  const wins = [];
+  const g = createGame({onEvent: (name, detail) => { if (name === 'won') wins.push(detail); }});
+  const s = g.state;
+  g.choose('roller');
+  g.setThrottle(1);
+  for (const side of [1, -1, 1]) {
+    g.start();
+    Object.assign(s, {x: 4.55, z: -18 + side * .01, heading: side === 1 ? 0 : Math.PI, speed: 5});
+    g.update(.05);
+    assert.equal(s.phase, 'playing', 'outside the flags is not the finish');
+    Object.assign(s, {x: 4.45, z: -18 + side * .01});
+    g.update(.05);
+    assert.deepEqual([s.phase, s.speed, s.curbCleared, s.barrierCleared], ['won', 0, false, false]);
+    const time = s.elapsed;
+    g.update(.25);
+    assert.equal(s.elapsed, time);
+  }
+  assert.deepEqual(wins.map(win => [win.wins, win.awarded]), [[1,false], [2,false], [3,true]]);
+  assert.equal(s.charges, 1);
 });
 
 test('the drum lowers the raised ground and a shrub under it, leaving nearby scenery untouched', () => {

@@ -9,10 +9,20 @@ const STONE_Z = -2.7;
 const RIDER_RADIUS = 0.39;
 const ROW_EXIT_Z = STONE_Z - 0.28 - RIDER_RADIUS;
 const FINISH_Z = -18;
+const FINISH_HALF_WIDTH = 4.5;
 const FLIGHT_TIME = 2.5;
+const FLIGHT_APEX = 2.7;
 const STORAGE_KEY = 'ri-arcade.progress.v1';
 const BEST_TIME_SEASON = 2; // Vehicle-specific leaderboards start a new time trial season.
 const clamp = (v, low, high) => Math.max(low, Math.min(high, v));
+
+// Interpolate at the painted line, so an oblique crossing is judged between the flags.
+function finishCrossingX(x, z, nextX, nextZ, bothDirections = false) {
+  const entering = z > FINISH_Z && nextZ <= FINISH_Z;
+  const returning = bothDirections && z < FINISH_Z && nextZ >= FINISH_Z;
+  if (!entering && !returning) return null;
+  return x + (nextX - x) * (FINISH_Z - z) / (nextZ - z);
+}
 
 export function scanAngleAt(time) {
   // Each sweep pauses briefly at a few bearings, like an arcade spotlight.
@@ -125,6 +135,7 @@ export function createGame({ onEvent = () => {} } = {}) {
     ...startingState(), ...freshObstacles(), ...readProgress(emptyProgress), vehicle: 'bike', throttle: 0
   };
   let flightStarted = null;
+  let launchHeight = 0;
   let curbHopStarted = -Infinity;
   let lastTap = -Infinity;
   let idleTime = 0;
@@ -133,6 +144,7 @@ export function createGame({ onEvent = () => {} } = {}) {
   function refreshRun() {
     Object.assign(state, startingState());
     flightStarted = null;
+    launchHeight = 0;
     curbHopStarted = lastTap = -Infinity;
     idleTime = 0;
   }
@@ -272,17 +284,42 @@ export function createGame({ onEvent = () => {} } = {}) {
   }
 
   function fly() {
-    if (state.phase !== 'playing' || state.flying || state.pushing || state.vehicle === 'roller') return false;
-    if (state.vehicle === 'scooter' && (!state.curbCleared || outerCurbDistance(state.x, state.z) <= .78)) return false;
+    if (state.phase !== 'playing') return false;
     Object.assign(state, readProgress(state));
     if (state.charges < 1) return false;
+    const chained = state.flying;
+    const remount = state.pushing;
     state.charges -= 1;
     saveProgress();
+    state.pushing = false;
+    state.blockedBy = null;
+    state.targetBarrier = -1;
+    state.touchingCar = -1;
     state.flying = true;
     flightStarted = state.elapsed;
-    state.speed = Math.max(state.speed, state.vehicle === 'bike' ? 22 : 14);
-    onEvent('flight');
+    const aboveGround = state.y - groundHeightAt(state.x, state.z);
+    launchHeight = clamp(Math.max(aboveGround, state.flightHeight), 0, FLIGHT_APEX);
+    state.flightHeight = launchHeight;
+    curbHopStarted = -Infinity;
+    const launchSpeed = {bike: 22, scooter: 14, roller: 5};
+    state.speed = Math.max(state.speed, launchSpeed[state.vehicle]);
+    if (remount) onEvent('remount');
+    onEvent('flight', { remaining: state.charges, chained });
     return true;
+  }
+
+  function updateFlight() {
+    if (!state.flying) return;
+    const t = (state.elapsed - flightStarted) / FLIGHT_TIME;
+    if (t >= 1 - 1e-9) {
+      state.flightHeight = 0;
+      state.flying = false;
+      onEvent('land');
+      return;
+    }
+    // An air boost starts at the current height and renews the arc to the same apex.
+    const startHeight = t < .5 ? launchHeight : 0;
+    state.flightHeight = startHeight + (FLIGHT_APEX - startHeight) * Math.sin(Math.PI * t);
   }
 
   function win() {
@@ -298,7 +335,7 @@ export function createGame({ onEvent = () => {} } = {}) {
   }
 
   function roll(dt, steering, brake) {
-    const target = brake ? 0 : state.throttle * 5;
+    const target = state.flying ? 5 : (brake ? 0 : state.throttle * 5);
     state.speed += clamp(target - state.speed, -15 * dt, 6 * dt);
     state.heading -= steering * 1.35 * dt;
     state.heading = Math.atan2(Math.sin(state.heading), Math.cos(state.heading));
@@ -308,6 +345,8 @@ export function createGame({ onEvent = () => {} } = {}) {
     state.x = clamp(x, -43, 43);
     state.z = clamp(z, -45, 43);
     if (x !== state.x || z !== state.z) state.speed = 0;
+    state.y = groundHeightAt(state.x, state.z) + state.flightHeight;
+    if (state.flying) return;
     const drum = drumFootprint(state.x, state.z, state.heading);
     for (const solid of solids) {
       if (solid.kind === 'car' || !present(solid) ||
@@ -355,19 +394,15 @@ export function createGame({ onEvent = () => {} } = {}) {
   function step(dt, steering, brake) {
     state.elapsed += dt;
     state.scanAngle = scanAngleAt(state.elapsed);
+    updateFlight();
     if (state.vehicle === 'roller') {
+      const {x, z} = state;
       roll(dt, steering, brake);
+      const gateX = finishCrossingX(x, z, state.x, state.z, true);
+      if (gateX !== null && Math.abs(gateX) <= FINISH_HALF_WIDTH) win();
       return;
     }
 
-    if (state.flying) {
-      const t = (state.elapsed - flightStarted) / FLIGHT_TIME;
-      state.flightHeight = t < 1 ? 2.7 * Math.sin(Math.PI * t) : 0;
-      if (t >= 1) {
-        state.flying = false;
-        onEvent('land');
-      }
-    }
     if (state.pushing) {
       state.speed = brake ? 0 : 3.6;
     } else if (state.vehicle === 'scooter') {
@@ -398,7 +433,7 @@ export function createGame({ onEvent = () => {} } = {}) {
     }
     const startedOnRoad = roadSide(x, z);
     const crossing = startedOnRoad && !roadSide(x + dx * fraction, z + dz * fraction);
-    const canClimb = state.pushing || (state.vehicle === 'bike' && state.speed >= CURB_SPEED);
+    const canClimb = state.flying || state.pushing || (state.vehicle === 'bike' && state.speed >= CURB_SPEED);
     if (crossing && !canClimb) {
       fraction = lastLegalFraction(x, z, dx, dz, roadSide);
       obstruction = 'curb';
@@ -419,7 +454,7 @@ export function createGame({ onEvent = () => {} } = {}) {
     state.z = z + dz * fraction;
     if (startedOnRoad && !roadSide(state.x, state.z) && canClimb) {
       state.curbCleared = true;
-      if (!state.pushing) {
+      if (!state.pushing && !state.flying) {
         curbHopStarted = state.elapsed;
         state.speed *= 0.90;
       }
@@ -445,9 +480,8 @@ export function createGame({ onEvent = () => {} } = {}) {
       state.barrierCleared = true;
       onEvent('barrier-clear');
     }
-    const atGate = z > FINISH_Z && state.z <= FINISH_Z;
-    const gateX = atGate ? x + (state.x - x) * (FINISH_Z - z) / (state.z - z) : Infinity;
-    if (atGate && Math.abs(gateX) > 4.5) onEvent('entrance-blocked');
+    const gateX = finishCrossingX(x, z, state.x, state.z);
+    if (gateX !== null && Math.abs(gateX) > FINISH_HALF_WIDTH) onEvent('entrance-blocked');
     state.onGrass = !state.flying && state.z >= -9 && state.x > 3.9 &&
       outerCurbDistance(state.x, state.z) > OUTER_SIDEWALK_WIDTH;
     const hop = clamp((state.elapsed - curbHopStarted) / 0.34, 0, 1);
@@ -464,7 +498,7 @@ export function createGame({ onEvent = () => {} } = {}) {
       state.phase = 'caught';
       state.speed = 0;
       onEvent('caught');
-    } else if (atGate && Math.abs(gateX) <= 4.5 && state.curbCleared && state.barrierCleared) {
+    } else if (gateX !== null && Math.abs(gateX) <= FINISH_HALF_WIDTH && state.curbCleared && state.barrierCleared) {
       win();
     }
   }

@@ -1,6 +1,6 @@
 import './style.css';
 import { createGame } from './game.js';
-import { CURB_SPEED, outerCurbDistance } from './course.js';
+import { CURB_SPEED } from './course.js';
 import { createView } from './render.js';
 import { fillIcons, icon } from './icons.js';
 import { bindActionButton, bindTouchControls } from './touch.js';
@@ -147,8 +147,10 @@ function showPhase(detail = {}) {
   updateAchievement();
   $('touch-controls').hidden = !playing && !counting;
   $('touch-controls').inert = counting;
-  $('flight').hidden = !playing || !state.charges || state.vehicle === 'roller';
+  $('flight').hidden = !playing || !state.charges;
   $('touch-flight').hidden = $('flight').hidden;
+  $('flight-stock').textContent = '×' + state.charges;
+  $('touch-flight').setAttribute('aria-label', '腾空，剩余 ' + state.charges + ' 次');
   $('reward-count').textContent = state.wins % 3 + ' / 3';
   document.querySelectorAll('.reward-track b').forEach((bar, i) => bar.classList.toggle('filled', i < state.wins % 3));
   $('reward-caption').textContent = state.wins
@@ -206,9 +208,9 @@ function handleEvent(name, data = {}) {
       $('achievement-toast').hidden = true;
       showPhase();
       showCountdown('GO!');
-      if (state.vehicle === 'roller') notify(touchInput.matches ? '按住「加油」碾平沿途物件，左手转向。' : '按住 ↑ 加油，驶过物件即可压平。', 3);
+      if (state.vehicle === 'roller') notify(touchInput.matches ? '按住「加油」碾平沿途物件，通过终点线即可通关。' : '下滚加油，上滚收油。通过终点线即可通关。', 3);
       else if (touchInput.matches) notify(state.vehicle === 'bike' ? '左手转向，右手连点「蹬车」加速。' : '按住「加油」起步，松开收油，到路缘前点「下车推行」。', 3);
-      else notify(state.vehicle === 'bike' ? '连按空格加速，达到 20 km/h 冲坎。' : '推高油门出发，到路缘前按 E 下车。', 3);
+      else notify(state.vehicle === 'bike' ? '连按空格、W 或 ↑ 蹬车，达到 20 km/h 冲坎。' : '下滚加油，上滚收油，到路缘前按 E 下车。', 3);
       beep(460, 0.09); beep(700, 0.14, 'sine', 0.05, 700, 0.12);
       focusCourse();
       break;
@@ -254,7 +256,11 @@ function handleEvent(name, data = {}) {
       [440, 660, 880].forEach((pitch, i) => beep(pitch, 0.18, 'triangle', 0.05, pitch, i * 0.12));
       break;
     case 'barrier-clear': beep(550, 0.11); notify('已通过路障，骑向研究院入口！'); break;
-    case 'flight': beep(250, 0.36, 'sine', 0.06, 1000); notify('腾空！'); showPhase(); break;
+    case 'flight':
+      beep(250, 0.36, 'sine', 0.06, 1000);
+      notify((data.chained ? '空中续跳' : '腾空！') + ' · 剩余 ' + state.charges + ' 次');
+      showPhase();
+      break;
     case 'entrance-blocked': notify('向中间转向，穿过终点线。', 3); break;
     case 'caught':
     case 'won':
@@ -298,12 +304,7 @@ function mainAction() {
   else leaderboard.requestStart(game.prepareStart);
 }
 function tryFlight() {
-  if (state.vehicle === 'roller') return;
-  if (game.fly() || state.phase !== 'playing' || state.flying) return;
-  if (state.pushing) notify('上车后可使用腾空。');
-  else if (state.vehicle === 'scooter' && state.charges &&
-           (!state.curbCleared || outerCurbDistance(state.x, state.z) <= 0.78)) notify('先下车推上路缘石，再使用腾空。');
-  else notify('每通关 3 次可获得 1 次腾空。', 2);
+  if (state.phase === 'playing' && !game.fly()) notify('腾空次数已用完，每通关 3 次可再获得 1 次。', 2);
 }
 function togglePush() {
   if (state.vehicle !== 'scooter' || state.phase !== 'playing') return;
@@ -316,6 +317,7 @@ function togglePush() {
 function setThrottle(value) {
   game.setThrottle(value);
   throttle.value = Math.round(state.throttle * 100);
+  throttle.style.setProperty('--throttle-fill', throttle.value + '%');
   $('throttle-value').textContent = throttle.value + '%';
   $('touch-gas-value').textContent = throttle.value + '%';
 }
@@ -347,11 +349,19 @@ bindActionButton($('score-board-result'), () => returnToGarage($('leaderboard'))
 document.querySelectorAll('[data-vehicle]').forEach(button => button.addEventListener('click', () => game.choose(button.dataset.vehicle)));
 throttle.addEventListener('input', () => setThrottle(Number(throttle.value) / 100));
 throttle.addEventListener('pointerup', () => { if (state.phase === 'playing') focusCourse(); });
-throttle.addEventListener('wheel', event => {
-  if (state.phase !== 'playing' && state.phase !== 'ready') return;
+function scrollThrottle(event) {
+  if (event.ctrlKey || event.metaKey || !event.deltaY || state.vehicle === 'bike' || state.pushing ||
+      document.querySelector('dialog[open]')) return;
+  const inGarage = event.currentTarget === $('throttle-setting') && state.phase === 'ready';
+  if (!inGarage && state.phase !== 'playing') return;
   event.preventDefault();
-  setThrottle(state.throttle - Math.sign(event.deltaY) * 0.05);
-}, { passive: false });
+  // A typical mouse notch is 100 pixels or three lines. Retain fractional
+  // trackpad movement so small gestures don't each add an entire notch.
+  const perUnit = event.deltaMode === 1 ? .05 / 3 : event.deltaMode === 2 ? .25 : .05 / 100;
+  setThrottle(state.throttle + event.deltaY * perUnit);
+}
+$('throttle-setting').addEventListener('wheel', scrollThrottle, { passive: false });
+course.addEventListener('wheel', scrollThrottle, { passive: false });
 $('flight').addEventListener('click', tryFlight);
 bindActionButton($('touch-flight'), tryFlight);
 bindActionButton($('push-mode'), togglePush);
@@ -410,7 +420,7 @@ bindActionButton($('expand'), async () => {
 });
 document.addEventListener('fullscreenchange', syncExpand);
 
-const rideKeys = ['KeyA', 'KeyD', 'KeyS', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Space', 'KeyE', 'KeyF'];
+const rideKeys = ['KeyA', 'KeyD', 'KeyS', 'KeyW', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Space', 'KeyE', 'KeyF'];
 window.addEventListener('keydown', event => {
   if (document.querySelector('dialog[open]') || event.metaKey || event.ctrlKey || event.altKey) return;
   const code = event.code;
@@ -428,7 +438,8 @@ window.addEventListener('keydown', event => {
   if (event.target.closest('button') && code === 'Space' && event.target !== $('touch-pedal')) return;
   event.preventDefault();
   keys.add(code);
-  if (!event.repeat && code === 'Space') game.tap();
+  const bikePedal = state.vehicle === 'bike' && (code === 'KeyW' || code === 'ArrowUp');
+  if (!event.repeat && (code === 'Space' || bikePedal)) game.tap();
   if (!event.repeat && code === 'KeyE') togglePush();
   if (!event.repeat && code === 'KeyF') tryFlight();
 });

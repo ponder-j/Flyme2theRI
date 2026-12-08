@@ -11,7 +11,7 @@ import navigation2 from 'lucide-static/icons/navigation-2.svg?raw';
 import gauge from 'lucide-static/icons/gauge.svg?raw';
 import scanLine from 'lucide-static/icons/scan-line.svg?raw';
 import keyboard from 'lucide-static/icons/keyboard.svg?raw';
-import slidersHorizontal from 'lucide-static/icons/sliders-horizontal.svg?raw';
+import mouse from 'lucide-static/icons/mouse.svg?raw';
 import play from 'lucide-static/icons/play.svg?raw';
 import arrowUpRight from 'lucide-static/icons/arrow-up-right.svg?raw';
 import feather from 'lucide-static/icons/feather.svg?raw';
@@ -44,7 +44,7 @@ const shapes = {
   'gauge': gauge,
   'scan-line': scanLine,
   'keyboard': keyboard,
-  'sliders-horizontal': slidersHorizontal,
+  'mouse': mouse,
   'play': play,
   'arrow-up-right': arrowUpRight,
   'feather': feather,

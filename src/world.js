@@ -34,12 +34,17 @@ function batch(parent, crushing) {
     placement=matrix;
     try { build(); } finally { placement=previous; }
   }
-  function prop(x,z,hw,hd,floor,build,extraBox) {
+  function assemble(record,build) {
     const previous=owner;
-    owner=crushing.prop(x,z,hw,hd,floor,extraBox);
-    const record=owner;
+    owner=record;
     try { build(); } finally { owner=previous; }
     return record;
+  }
+  function prop(x,z,hw,hd,floor,build,extraBox) {
+    return assemble(crushing.prop(x,z,hw,hd,floor,extraBox),build);
+  }
+  function plant(x,z,floor,build) {
+    return assemble(crushing.plant(x,z,floor),build);
   }
   const solid = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.9 });
   function add(geometry, x, y, z, sx, sy, sz, tint, rx = 0, ry = 0, rz = 0, material = solid) {
@@ -59,9 +64,10 @@ function batch(parent, crushing) {
       colors[i * 3 + 2] = color.b * (previous ? previous.getZ(i) : 1);
     }
     g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-    g.userData.owner=owner;
     if (!buckets.has(material)) buckets.set(material, []);
-    buckets.get(material).push(g);
+    // Non-indexed Geometry clones can share userData with the crown/blade template.
+    // Keep ownership on this batch entry so it survives all subsequent template uses.
+    buckets.get(material).push({geometry:g,owner});
   }
   function box(x, y, z, w, h, d, tint, ry = 0, rz = 0) {
     add(boxShape, x, y, z, w, h, d, tint, 0, ry, rz);
@@ -82,17 +88,18 @@ function batch(parent, crushing) {
   }
   function flush() {
     for (const [material, pieces] of buckets) {
-      const geometry = mergeGeometries(pieces);
-      for (const g of pieces) g.dispose();
+      const geometries=pieces.map(piece=>piece.geometry);
+      const geometry = mergeGeometries(geometries);
       const mesh = new THREE.Mesh(geometry, material);
-      mesh.castShadow = !material.transparent;
+      mesh.castShadow = !material.transparent && !material.userData.lawn;
       mesh.receiveShadow = !material.transparent;
       parent.add(mesh);
-      crushing?.register(mesh,pieces.map(g=>({owner:g.userData.owner,count:g.attributes.position.count})));
+      crushing?.register(mesh,pieces.map(piece=>({owner:piece.owner,count:piece.geometry.attributes.position.count})));
+      for(const g of geometries)g.dispose();
     }
     buckets.clear();
   }
-  return { add, box, cylinder, bar, prop, placed, flush, crushing };
+  return { add, box, cylinder, bar, prop, plant, placed, flush, crushing };
 }
 
 function makeCanvas(w, h) {
@@ -428,7 +435,7 @@ function garden(b, rng) {
     shrub(x,z,r,ground=.24,tint='#6d8650',planted=true) {
       // Reserve the same seeded variation even for an empty planting slot.
       const crown=crowns[(rng()*7)|0], yaw=rng()*TAU;
-      if(planted) b.prop(x,z,r*.82,r*.82,ground,()=>
+      if(planted) b.plant(x,z,ground,()=>
         b.add(crown,x,ground+r*.57,z,r*1.02,r*.66,r,tint,0,yaw));
     },
     shadow
@@ -769,7 +776,10 @@ function grounds(root,b,plants,rng) {
   const brick=pavers(false), tile=pavers(true);
   const turf=landscapeTexture(true), asphalt=landscapeTexture(false);
   const textures={turf:covering(turf),asphalt:covering(asphalt),tile:covering(tile),brick:covering(brick)};
-  b.box(0,-.42,-13,205,.7,208,'#94b67c');
+  textures.turf.userData.lawn=true;
+  const lawn=new THREE.MeshStandardMaterial({vertexColors:true,roughness:.9});
+  lawn.userData.lawn=true;
+  b.add(boxShape,0,-.42,-13,205,.7,208,'#94b67c',0,0,0,lawn);
   avenue(b,plants,rng,textures);
   b.box(0,-.06,-12.2,179,.12,6.4,'#5f6d72');
   b.box(0,-.004,-18.35,179,.18,5.9,'#cabca1');
@@ -841,7 +851,7 @@ function grounds(root,b,plants,rng) {
     const x=(rng()-.5)*68,z=-8.8+rng()*12.95;
     if(Math.abs(x)<4.16||z>curbZAt(x)-1.70||(x>3.9&&x<edgeB(z))) continue;
     const c=['#89a86a','#97b577','#92af71','#9ab877'][(rng()*4)|0];
-    b.add(leaf,x,.242,z,.09+rng()*.13,.055+rng()*.08,1,c,-Math.PI/2,0,rng()*TAU);
+    b.add(leaf,x,.242,z,.09+rng()*.13,.055+rng()*.08,1,c,-Math.PI/2,0,rng()*TAU,lawn);
   }
   woodland(b,plants,rng);
   b.prop(-15.8,-2.8,4.98,3.38,.238,()=>annex(b));
@@ -853,8 +863,10 @@ function grounds(root,b,plants,rng) {
   for(const [x,z] of [[8.6,-5.71],[9.3,-5.69],[9.9,-5.88],[-9.5,-6.6],[-10.1,-6.25],[-10.6,-6.6]]) {
     for(let n=0;n<8;n++){
       const px=x+(rng()-.5)*.9,pz=z+(rng()-.5)*.55;
-      b.bar([px,.24,pz],[px+.025,.36,pz],.014,'#819764',.008,3);
-      b.add(new THREE.IcosahedronGeometry(.046,0),px+.025,.385,pz,1.15,.65,1,'#edca75');
+      b.plant(px,pz,.24,()=>{
+        b.bar([px,.24,pz],[px+.025,.36,pz],.014,'#819764',.008,3);
+        b.add(new THREE.IcosahedronGeometry(.046,0),px+.025,.385,pz,1.15,.65,1,'#edca75');
+      });
     }
   }
   const blade = new THREE.BufferGeometry();
@@ -863,7 +875,9 @@ function grounds(root,b,plants,rng) {
   for(let i=0;i<118;i++) {
     const side=rng()<.5?-1:1, px=side*(7.4+rng()*21), pz=-7+rng()*10.6;
     if(pz>curbZAt(px)-1.75)continue;
-    for(let n=0;n<5;n++) b.add(blade,px+(rng()-.5)*.17,.239,pz+(rng()-.5)*.15,1,.61+rng()*.7,1,n%2?'#6e945a':'#9cb975',0,rng()*TAU);
+    b.plant(px,pz,.239,()=>{
+      for(let n=0;n<5;n++) b.add(blade,px+(rng()-.5)*.17,.239,pz+(rng()-.5)*.15,1,.61+rng()*.7,1,n%2?'#6e945a':'#9cb975',0,rng()*TAU);
+    });
   }
   // Foundation plantings frame the institute steps.
   const blossom=new THREE.IcosahedronGeometry(1,0);
@@ -872,9 +886,11 @@ function grounds(root,b,plants,rng) {
     for(const side of [-1,1]) b.box(px,baseY+.063,pz+side*.439,pw+.09,.125,.075,'#adb199');
     for(let i=0;i<Math.ceil(pw*7);i++) {
       const x=px+(rng()-.5)*(pw-.22),z=pz+(rng()-.5)*.70,scale=.65+rng()*.51;
-      b.add(blossom,x,baseY+.17,z,.16*scale,.15*scale,.16*scale,i%3?'#58875f':'#67936c',0,rng()*TAU);
-      const tint=['#dba479','#e6bda9','#d99176','#ecd29a','#be91a8'][Math.floor(rng()*5)];
-      for(let k=0;k<3;k++) b.add(blossom,x+(rng()-.5)*.23,baseY+.25+rng()*.06,z+(rng()-.5)*.24,.069*scale,.052*scale,.071*scale,tint);
+      b.plant(x,z,baseY+.086,()=>{
+        b.add(blossom,x,baseY+.17,z,.16*scale,.15*scale,.16*scale,i%3?'#58875f':'#67936c',0,rng()*TAU);
+        const tint=['#dba479','#e6bda9','#d99176','#ecd29a','#be91a8'][Math.floor(rng()*5)];
+        for(let k=0;k<3;k++) b.add(blossom,x+(rng()-.5)*.23,baseY+.25+rng()*.06,z+(rng()-.5)*.24,.069*scale,.052*scale,.071*scale,tint);
+      });
     }
   }
 }

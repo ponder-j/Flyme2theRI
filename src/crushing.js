@@ -8,6 +8,7 @@ const MASK_SIZE = 512;
 const MAP_HALF = 48;
 const PIXEL = 2 * MAP_HALF / MASK_SIZE;
 const COMPRESSION = .065;
+const LOW_LAWN_DROP = .035;
 
 export function drumFootprint(x, z, heading) {
   const sin = Math.sin(heading), cos = Math.cos(heading);
@@ -39,6 +40,55 @@ function markAttribute(attr, first, count) {
   attr.needsUpdate = true;
 }
 
+// A shrub's outer leaves and the tips of a grass tuft project well beyond their
+// roots. Use the convex outline of the planted mesh, including its generated yaw.
+function plantOutline(plant) {
+  const pts=[];
+  for(const {mesh,first,count} of plant.spans) {
+    const p=mesh.geometry.attributes.position;
+    for(let i=first;i<first+count;i++) pts.push([p.getX(i),p.getZ(i)]);
+  }
+  pts.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  const distinct=pts.filter((p,i)=>!i||p[0]!==pts[i-1][0]||p[1]!==pts[i-1][1]);
+  if(!distinct.length)return [];
+  let minZ=Infinity,maxZ=-Infinity;
+  for(const [,z] of distinct){minZ=Math.min(minZ,z);maxZ=Math.max(maxZ,z);}
+  plant.x=(distinct[0][0]+distinct.at(-1)[0])/2;
+  plant.z=(minZ+maxZ)/2;
+  plant.halfWidth=(distinct.at(-1)[0]-distinct[0][0])/2;
+  plant.halfDepth=(maxZ-minZ)/2;
+  function chain(points) {
+    const result=[];
+    for(const p of points) {
+      while(result.length>1) {
+        const a=result.at(-2),b=result.at(-1);
+        if((b[0]-a[0])*(p[1]-a[1])>(b[1]-a[1])*(p[0]-a[0]))break;
+        result.pop();
+      }
+      result.push(p);
+    }
+    result.pop();
+    return result;
+  }
+  return chain(distinct).concat(chain(distinct.reverse()));
+}
+
+function hitsPlant(drum,hull) {
+  let left=Infinity,right=-Infinity,back=Infinity,front=-Infinity;
+  for(let i=0;i<hull.length;i++) {
+    const [x,z]=hull[i],next=hull[(i+1)%hull.length];
+    const dx=x-drum.x,dz=z-drum.z;
+    const across=dx*drum.cos-dz*drum.sin,along=dx*drum.sin+dz*drum.cos;
+    left=Math.min(left,across);right=Math.max(right,across);
+    back=Math.min(back,along);front=Math.max(front,along);
+    const nx=z-next[1],nz=next[0]-x;
+    const extent=HALF_DRUM_WIDTH*Math.abs(nx*drum.cos-nz*drum.sin)+
+      HALF_DRUM_DEPTH*Math.abs(nx*drum.sin+nz*drum.cos);
+    if(dx*nx+dz*nz>extent)return false;
+  }
+  return left<=HALF_DRUM_WIDTH&&right>=-HALF_DRUM_WIDTH&&back<=HALF_DRUM_DEPTH&&front>=-HALF_DRUM_DEPTH;
+}
+
 // The two draws share one vertex buffer. The upper surface keeps unrolled fragments,
 // while its compressed copy supplies the newly lowered surface inside the track.
 // Fragment masking also works on an entire lawn originally made of just two triangles.
@@ -51,12 +101,26 @@ function trackMaterial(material, texture, lowered) {
       (lowered ? '\n transformed.y -= max(0.0,crushDrop);' : ''));
     shader.fragmentShader = 'uniform sampler2D trackMap; varying vec2 vTrackUV; varying float vDrop;\n' + shader.fragmentShader;
     shader.fragmentShader = shader.fragmentShader.replace('#include <clipping_planes_fragment>',
-      '#include <clipping_planes_fragment>\n bool rolled = vDrop >= 0.0 && texture2D(trackMap,vTrackUV).r > 0.5;\n' +
+      '#include <clipping_planes_fragment>\n vec4 track = texture2D(trackMap,vTrackUV); bool rolled = vDrop >= 0.0 && track.r > 0.5;\n' +
       (lowered ? 'if (!rolled) discard;' : 'if (rolled) discard;'));
-    if (lowered) shader.fragmentShader = shader.fragmentShader.replace('#include <color_fragment>',
-      '#include <color_fragment>\n diffuseColor.rgb *= 0.84;');
+    if (lowered) {
+      // Packed G/B stores the axis across the drum. Fine, gently broken alignments
+      // make the pressed grass read at rider height as well as in the overview.
+      const pressedGrass = `
+        vec2 across = track.gb*2.0-1.0;
+        across *= inversesqrt(max(dot(across,across),0.001));
+        vec2 field = (vTrackUV-0.5)*${(MAP_HALF*2).toFixed(1)};
+        float lateral = dot(field,across), along = dot(field,vec2(-across.y,across.x));
+        float fiber = lateral*5.4 + 0.14*sin(along*4.2+lateral);
+        float ribs = cos(fiber*6.28318)/(1.0+fwidth(fiber)*9.0);
+        float lightness = dot(diffuseColor.rgb,vec3(0.2126,0.7152,0.0722));
+        diffuseColor.rgb = mix(diffuseColor.rgb, lightness*vec3(1.08,0.82,0.42),0.68)*(0.79+0.095*ribs);
+      `;
+      shader.fragmentShader=shader.fragmentShader.replace('#include <color_fragment>',
+        '#include <color_fragment>\n'+(material.userData.lawn ? pressedGrass : 'diffuseColor.rgb *= 0.84;'));
+    }
   };
-  material.customProgramCacheKey = () => 'campus-roller-floor-' + Number(lowered);
+  material.customProgramCacheKey = () => 'campus-roller-floor-' + Number(lowered) + Number(Boolean(material.userData.lawn));
   material.needsUpdate = true;
   return material;
 }
@@ -65,13 +129,18 @@ export function createCrushing(root) {
   const props = [];
   const surfaces = [];
   const pressedProps = new Set();
-  const pixels = new Uint8Array(MASK_SIZE * MASK_SIZE);
+  let pixels,fullUpload=true;
   let active = false, texture, scanner, scannerCrushed = false;
   let lastX, lastZ, lastHeading;
 
   function prop(x,z,halfWidth,halfDepth,base,extraBox=null) {
     const record = {x,z,halfWidth,halfDepth,base,extraBox,spans:[],top:base};
     props.push(record);
+    return record;
+  }
+  function plant(x,z,base) {
+    const record=prop(x,z,0,0,base);
+    record.plant=true;
     return record;
   }
   function register(mesh, pieces=[]) {
@@ -90,14 +159,20 @@ export function createCrushing(root) {
     surfaces.push({mesh,pieces});
   }
   function initialize() {
-    texture = new THREE.DataTexture(pixels,MASK_SIZE,MASK_SIZE,THREE.RedFormat);
+    pixels=new Uint8Array(MASK_SIZE * MASK_SIZE * 4);
+    texture = new THREE.DataTexture(pixels,MASK_SIZE,MASK_SIZE,THREE.RGBAFormat);
     texture.minFilter=texture.magFilter=THREE.LinearFilter;
+    texture.onUpdate=()=>{fullUpload=false;};
     texture.needsUpdate=true;
+    for(const obj of props) if(obj.plant)obj.hull=plantOutline(obj);
     for (const entry of surfaces) {
       const {mesh,pieces}=entry;
       const geometry=mesh.geometry, pos=geometry.getAttribute('position');
       const values=new Float32Array(pos.count);
-      for(let i=0;i<pos.count;i++) values[i]=Math.max(0,pos.getY(i))*(1-COMPRESSION);
+      for(let i=0;i<pos.count;i++) {
+        const y=pos.getY(i);
+        values[i]=mesh.material.userData.lawn && y<0 ? LOW_LAWN_DROP : Math.max(0,y)*(1-COMPRESSION);
+      }
       let first=0;
       for(const {owner,count} of pieces) {
         if(owner) values.fill(-1,first,first+count);
@@ -120,19 +195,29 @@ export function createCrushing(root) {
     }
     active=true;
   }
-  function squash(record) {
-    const scale=Math.min(.105,.12/Math.max(.001,record.top-record.base));
+  function squash(record,drum) {
+    const height=Math.max(.001,record.top-record.base);
+    const scale=record.plant ? Math.min(.045,.035/height) : Math.min(.105,.12/height);
+    const lay=record.plant ? Math.min(.65,.19/height) : 0;
+    const leanX=-drum.sin*lay,leanZ=-drum.cos*lay;
     for(const span of record.spans) {
       const {mesh,first,count}=span;
       const pos=mesh.geometry.getAttribute('position'),normal=mesh.geometry.getAttribute('normal');
       const drops=mesh.geometry.getAttribute('crushDrop');
       span.oldY=new Float32Array(count);
+      if(record.plant)span.oldXZ=new Float32Array(count*2);
       span.oldNormals=normal.array.slice(3*first,3*(first+count));
       for(let j=0;j<count;j++) {
         const i=first+j,y=pos.getY(i);
         span.oldY[j]=y;
-        pos.setY(i,record.base+.022+(y-record.base)*scale);
-        const nx=normal.getX(i),ny=normal.getY(i)/scale,nz=normal.getZ(i);
+        if(record.plant) {
+          const x=pos.getX(i),z=pos.getZ(i);
+          span.oldXZ[j*2]=x;span.oldXZ[j*2+1]=z;
+          pos.setX(i,x+leanX*(y-record.base));pos.setZ(i,z+leanZ*(y-record.base));
+        }
+        pos.setY(i,record.base+(record.plant ? .004 : .022)+(y-record.base)*scale);
+        const nx=normal.getX(i),nz=normal.getZ(i);
+        const ny=(normal.getY(i)-leanX*nx-leanZ*nz)/scale;
         const length=Math.hypot(nx,ny,nz)||1;
         normal.setXYZ(i,nx/length,ny/length,nz/length);
         drops.setX(i,Math.max(0,record.base)*(1-COMPRESSION));
@@ -141,20 +226,26 @@ export function createCrushing(root) {
     }
     pressedProps.add(record);
   }
-  function markTrack(x,z,drum) {
-    const reach=2.05;
+  function markTrack(drum) {
+    const reach=Math.hypot(HALF_DRUM_WIDTH,HALF_DRUM_DEPTH)+PIXEL;
+    const green=Math.round((drum.cos*.5+.5)*255),blue=Math.round((.5-drum.sin*.5)*255);
+    const start=pixelAt(drum.x-reach),end=pixelAt(drum.x+reach);
     let dirty=false;
-    for(let row=pixelAt(z-reach);row<=pixelAt(z+reach);row++) {
-      const dz=(row+.5)*PIXEL-MAP_HALF-z;
-      for(let col=pixelAt(x-reach);col<=pixelAt(x+reach);col++) {
-        const dx=(col+.5)*PIXEL-MAP_HALF-x;
+    for(let row=pixelAt(drum.z-reach);row<=pixelAt(drum.z+reach);row++) {
+      const dz=(row+.5)*PIXEL-MAP_HALF-drum.z;
+      let first=end+1,last=start-1;
+      for(let col=start;col<=end;col++) {
+        const dx=(col+.5)*PIXEL-MAP_HALF-drum.x;
         const across=dx*drum.cos-dz*drum.sin;
-        const forward=-dx*drum.sin-dz*drum.cos;
-        const index=row*MASK_SIZE+col;
-        if(!pixels[index] && Math.abs(across)<=HALF_DRUM_WIDTH && forward>=-.60 && forward<=FRONT_OFFSET+HALF_DRUM_DEPTH) {
-          pixels[index]=255;dirty=true;
-        }
+        const along=dx*drum.sin+dz*drum.cos;
+        const inside=Math.min(HALF_DRUM_WIDTH-Math.abs(across),HALF_DRUM_DEPTH-Math.abs(along));
+        const amount=Math.round(255*Math.max(0,Math.min(1,.5+inside/PIXEL)));
+        const index=(row*MASK_SIZE+col)*4;
+        if(amount<=pixels[index])continue;
+        pixels[index]=amount;pixels[index+1]=green;pixels[index+2]=blue;
+        first=Math.min(first,col);last=col;dirty=true;
       }
+      if(last>=first&&!fullUpload)texture.addUpdateRange(4*(row*MASK_SIZE+first),4*(last-first+1));
     }
     if(dirty)texture.needsUpdate=true;
   }
@@ -162,14 +253,15 @@ export function createCrushing(root) {
     if(!active)activate();
     if(lastX===x&&lastZ===z&&lastHeading===heading) return {changed:false,scanner:scannerCrushed};
     const drum=drumFootprint(x,z,heading);
-    markTrack(x,z,drum);
+    markTrack(drum);
     lastX=x;lastZ=z;lastHeading=heading;
     let changed=false;
     for(const obj of props) {
       if(pressedProps.has(obj))continue;
       if(!drumHits(drum,obj.x,obj.z,obj.halfWidth,obj.halfDepth) &&
         !(obj.extraBox&&drumHits(drum,...obj.extraBox))) continue;
-      squash(obj);changed=true;
+      if(obj.plant&&!hitsPlant(drum,obj.hull))continue;
+      squash(obj,drum);changed=true;
       if(obj===scanner?.body) {
         scannerCrushed=true;
         scanner.head.scale.y=.08;
@@ -180,7 +272,15 @@ export function createCrushing(root) {
   }
   function rollerGroundAt(x,z) {
     const base=naturalGround(x,z);
-    return active&&pixels[pixelAt(z)*MASK_SIZE+pixelAt(x)] ? base-Math.max(0,base)*(1-COMPRESSION) : base;
+    if(!active)return base;
+    // Match the bilinear mask sampled by the surface shader at the edge of a pass.
+    const col=Math.max(0,Math.min(MASK_SIZE-1,(x+MAP_HALF)/PIXEL-.5));
+    const row=Math.max(0,Math.min(MASK_SIZE-1,(z+MAP_HALF)/PIXEL-.5));
+    const i=Math.floor(col),j=Math.floor(row),u=col-i,v=row-j;
+    const nextI=Math.min(i+1,MASK_SIZE-1),nextJ=Math.min(j+1,MASK_SIZE-1);
+    const a=(1-u)*pixels[(j*MASK_SIZE+i)*4]+u*pixels[(j*MASK_SIZE+nextI)*4];
+    const b=(1-u)*pixels[(nextJ*MASK_SIZE+i)*4]+u*pixels[(nextJ*MASK_SIZE+nextI)*4];
+    return (1-v)*a+v*b>127.5 ? base-(base<0 ? LOW_LAWN_DROP : base*(1-COMPRESSION)) : base;
   }
   function resetCrushing() {
     if(!active)return;
@@ -188,13 +288,16 @@ export function createCrushing(root) {
       const {mesh,first,count}=span;
       const pos=mesh.geometry.getAttribute('position'),normal=mesh.geometry.getAttribute('normal');
       const drops=mesh.geometry.getAttribute('crushDrop');
-      for(let j=0;j<count;j++)pos.setY(first+j,span.oldY[j]);
+      for(let j=0;j<count;j++) {
+        pos.setY(first+j,span.oldY[j]);
+        if(span.oldXZ){pos.setX(first+j,span.oldXZ[j*2]);pos.setZ(first+j,span.oldXZ[j*2+1]);}
+      }
       normal.array.set(span.oldNormals,first*3);
       drops.array.fill(-1,first,first+count);
       for(const attr of [pos,normal,drops])markAttribute(attr,first,count);
-      delete span.oldY;delete span.oldNormals;
+      delete span.oldY;delete span.oldNormals;delete span.oldXZ;
     }
-    pressedProps.clear();pixels.fill(0);texture.needsUpdate=true;
+    pressedProps.clear();pixels.fill(0);fullUpload=true;texture.clearUpdateRanges();texture.needsUpdate=true;
     for(const {mesh,original,lower} of surfaces) {
       mesh.material=original;mesh.customDepthMaterial=undefined;lower.visible=false;
     }
@@ -208,6 +311,6 @@ export function createCrushing(root) {
       entry.upper.visible=visible;
     }
   }
-  return {prop,register,crushAt,resetCrushing,rollerGroundAt,setMaterialVisible,
+  return {prop,plant,register,crushAt,resetCrushing,rollerGroundAt,setMaterialVisible,
     setScanner(body,head){scanner={body,head,y:head.position.y};}};
 }
