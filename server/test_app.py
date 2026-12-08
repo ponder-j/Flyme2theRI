@@ -100,23 +100,37 @@ class LeaderboardTests(unittest.TestCase):
         self.run_id(alice)
         self.assertEqual(self.finish(alice, ticket, 5000)[0], 404)
 
-    def test_pagination_preserves_global_ties(self):
-        # Places 99--102 share a time. A page starting at position 101 must label it 99.
+    def test_fastest_twenty_handle_ties_and_retain_unlisted_players(self):
+        # Two share first place, and three share 19th with only two public places left.
         with closing(self.app.connect()) as db, db:
-            for i in range(104):
+            for i in reversed(range(23)):
                 name = f"rider-{i:03}"
-                ms = 6000 + (98 if 98 <= i <= 101 else i)
+                ms = 6000 + (0 if i <= 1 else 18 if 18 <= i <= 20 else i)
                 db.execute("INSERT INTO players(session_hash, nickname, name_key, best_ms) VALUES (?, ?, ?, ?)",
                            (name, name, name, ms))
         first = self.call("leaderboard")[1]
-        self.assertEqual((len(first["entries"]), first["total"], first["entries"][-1]["rank"]), (100, 104, 99))
-        second = self.call("leaderboard", QUERY_STRING="offset=100")[1]
-        self.assertEqual([(row["nickname"], row["rank"]) for row in second["entries"]],
-                         [("rider-100", 99), ("rider-101", 99), ("rider-102", 103), ("rider-103", 104)])
-        after = self.call("leaderboard", QUERY_STRING="offset=101")[1]
-        self.assertEqual(after["entries"], second["entries"][1:])
-        beyond = self.call("leaderboard", QUERY_STRING="offset=10000")[1]
-        self.assertEqual(beyond, {"entries": [], "total": 104})
+        self.assertEqual((len(first["entries"]), first["total"]), (20, 23))
+        self.assertEqual([r["rank"] for r in first["entries"][:3]], [1, 1, 3])
+        self.assertEqual([(r["nickname"], r["rank"]) for r in first["entries"][-2:]],
+                         [("rider-018", 19), ("rider-019", 19)])
+        self.assertEqual(self.call("leaderboard", QUERY_STRING="offset=19")[1]["entries"], first["entries"][-1:])
+        for query in ("offset=20", "offset=21", "offset=10000"):
+            self.assertEqual(self.call("leaderboard", QUERY_STRING=query)[1], {"entries": [], "total": 23})
+
+        newcomer = self.create("晚到的骑手")
+        for ms, expected_rank in [(7000, 24), (5500, 1)]:
+            ticket = self.run_id(newcomer)
+            self.now += ms
+            self.assertEqual(self.finish(newcomer, ticket, ms)[1]["rank"], expected_rank)
+            self.assertEqual(self.call("me", cookie=newcomer)[1]["player"]["bestMs"], ms)
+            board = self.call("leaderboard")[1]
+            self.assertEqual((len(board["entries"]), board["total"]), (20, 24))
+            if expected_rank == 1:
+                self.assertEqual(board["entries"][0], {"nickname": "晚到的骑手", "bestMs": 5500, "rank": 1})
+            else:
+                self.assertNotIn("晚到的骑手", [r["nickname"] for r in board["entries"]])
+
+    def test_invalid_offsets(self):
         for query in ("offset=-1", "offset=", "offset=nan", "offset=2.5", "offset=0&offset=1",
                       "offset=9223372036854775808"):
             status, result, _ = self.call("leaderboard", QUERY_STRING=query)

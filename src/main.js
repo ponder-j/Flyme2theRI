@@ -255,7 +255,7 @@ function mainAction() {
   if (document.querySelector('dialog[open]')) return;
   if (state.phase === 'playing') game.pause();
   else if (state.phase === 'paused') game.resume();
-  else game.start();
+  else leaderboard.requestStart(game.start);
 }
 function tryFlight() {
   if (game.fly() || state.phase !== 'playing' || state.flying) return;
@@ -288,13 +288,21 @@ function syncExpand() {
 $('start').addEventListener('click', mainAction);
 bindActionButton($('view-chip'), () => game.pause());
 bindActionButton($('result-go'), mainAction);
-bindActionButton($('result-garage'), async () => {
+async function returnToGarage(target) {
   if (document.fullscreenElement === course) await document.exitFullscreen();
   course.classList.remove('expanded');
   syncExpand();
   game.reset();
-  if (touchInput.matches) $('start').scrollIntoView({ block: 'nearest' });
-});
+  leaderboard.refreshBoard();
+  if (target) {
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: 'start' });
+  } else if (touchInput.matches) {
+    $('start').scrollIntoView({ block: 'nearest' });
+  }
+}
+bindActionButton($('result-garage'), () => returnToGarage());
+bindActionButton($('score-board-result'), () => returnToGarage($('leaderboard')));
 document.querySelectorAll('[data-vehicle]').forEach(button => button.addEventListener('click', () => game.choose(button.dataset.vehicle)));
 throttle.addEventListener('input', () => setThrottle(Number(throttle.value) / 100));
 throttle.addEventListener('pointerup', () => { if (state.phase === 'playing') focusCourse(); });

@@ -18,6 +18,7 @@ from urllib.parse import parse_qs
 COOKIE = "ri_arcade_player"
 DAY_MS = 86_400_000
 MIN_TIME_MS = 4_500
+PUBLIC_BOARD_SIZE = 20
 MAX_BODY = 2_048
 ROUTES = {
     "/api/leaderboard": "GET",
@@ -189,17 +190,16 @@ def page_offset(query):
 def leaderboard(db, offset):
     total = db.execute("SELECT COUNT(*) FROM players WHERE best_ms IS NOT NULL").fetchone()[0]
     rows = db.execute("""SELECT nickname, best_ms FROM players WHERE best_ms IS NOT NULL
-                         ORDER BY best_ms, name_key LIMIT 100 OFFSET ?""", (offset,))
+                         ORDER BY best_ms, name_key LIMIT ?""", (PUBLIC_BOARD_SIZE,))
     entries = []
     rank = 0
     previous = None
-    for position, row in enumerate(rows, offset + 1):
+    for position, row in enumerate(rows, 1):
         if row["best_ms"] != previous:
-            # The first group can be tied with riders from an earlier page.
-            rank = rank_for_time(db, row["best_ms"]) if offset and not entries else position
+            rank = position
             previous = row["best_ms"]
         entries.append({**player_info(row), "rank": rank})
-    return {"entries": entries, "total": total}
+    return {"entries": entries[offset:], "total": total}
 
 
 class LeaderboardApp:

@@ -1,7 +1,8 @@
 const $ = id => document.getElementById(id);
 const GUEST_KEY = 'ri-rank.guest.v1';
 const PENDING_KEY = 'ri-rank.pending.v1';
-const PAGE_SIZE = 100;
+const BOARD_LIMIT = 20;
+const MEDALS = [null, ['gold', '金牌'], ['silver', '银牌'], ['bronze', '铜牌']];
 
 function tabValue(key) {
   try { return sessionStorage.getItem(key); } catch { return null; }
@@ -13,7 +14,6 @@ function setTabValue(key, value) {
 
 export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
   const nameDialog = $('score-name-dialog');
-  const boardDialog = $('score-board-dialog');
   const apiRoot = apiBase ? new URL(String(apiBase).replace(/\/?$/, '/'), document.baseURI) : null;
   const pending = new Map();
   let profile = null;
@@ -24,7 +24,7 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
   let activeRun = null;
   let resultRun = null;
   let boardRequest = 0;
-  let boardOffset = 0;
+  let startAfterName = null;
 
   function time(ms) {
     const wholeSeconds = formatTime(Math.floor(ms / 1000)).split('.')[0];
@@ -57,12 +57,15 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
   }
 
   function displayProfile() {
-    $('score-garage-name').textContent = profile ? '昵称 · ' + profile.nickname : '设置昵称';
+    $('score-garage-name').textContent = profile ? '昵称 · ' + profile.nickname : '设置昵称参与排名';
     $('score-name-edit').setAttribute('aria-label', profile ? '修改昵称，当前为' + profile.nickname : '设置昵称');
     const line = $('score-board-me');
     line.hidden = !profile;
     if (profile) line.textContent = profile.nickname + ' · ' +
       (profile.bestMs == null ? '还没有通关成绩' : '个人最快 ' + time(profile.bestMs));
+    for (const row of $('score-board-body').rows) {
+      row.classList.toggle('score-mine', row.cells[1].textContent === profile?.nickname);
+    }
   }
 
   function readProfile() {
@@ -90,10 +93,26 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
     $('score-nickname').focus();
   }
 
-  function dismissName() {
-    if (saveInProgress) return;
-    if (!profile) setTabValue(GUEST_KEY, '1');
+  function closeName(continueRide) {
+    const start = startAfterName;
+    startAfterName = null;
     nameDialog.close();
+    if (continueRide && start) start();
+  }
+
+  function dismissName(asGuest = false) {
+    if (saveInProgress) return;
+    if (asGuest && !profile) setTabValue(GUEST_KEY, '1');
+    closeName(asGuest);
+  }
+
+  function requestStart(start) {
+    if (apiRoot && profileKnown && !profile && !tabValue(GUEST_KEY) && document.body.dataset.phase === 'ready') {
+      startAfterName = start;
+      openName();
+      return;
+    }
+    start();
   }
 
   async function saveName(event) {
@@ -116,8 +135,8 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
       profile = player;
       profileKnown = true;
       displayProfile();
-      nameDialog.close();
-      $('start').focus({ preventScroll: true });
+      closeName(true);
+      refreshBoard();
     } catch (error) {
       $('score-name-error').textContent = error.status === 409 ? '这个昵称已有人使用，换一个试试。' :
         error.status === 400 ? '昵称无效，请输入 1–16 个可见字符。' : '保存失败，请检查网络后重试，也可以先游客试玩。';
@@ -130,28 +149,34 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
 
   async function refreshBoard() {
     const request = ++boardRequest;
-    $('score-table').hidden = true;
-    $('score-pages').hidden = true;
-    $('score-board-summary').textContent = '';
     $('score-board-refresh').hidden = !apiBase;
     $('score-online').hidden = Boolean(apiBase);
     if (!apiBase) {
       $('score-board-message').textContent = '在联网赛道设置昵称，即可参加排名。';
       return;
     }
-    $('score-board-message').textContent = '正在读取成绩…';
+    if ($('score-table').hidden) $('score-board-message').textContent = '正在读取成绩…';
     try {
-      const { entries, total } = await api('leaderboard?offset=' + boardOffset);
+      const { entries } = await api('leaderboard');
       if (request !== boardRequest) return;
-      if (boardOffset > 0 && boardOffset >= total) {
-        boardOffset = Math.max(0, Math.floor((total - 1) / PAGE_SIZE) * PAGE_SIZE);
-        return refreshBoard();
-      }
       const rows = document.createDocumentFragment();
-      for (const entry of entries) {
+      for (const entry of entries.slice(0, BOARD_LIMIT)) {
         const tr = document.createElement('tr');
         if (entry.nickname === profile?.nickname) tr.className = 'score-mine';
-        for (const value of [String(entry.rank), entry.nickname, time(entry.bestMs)]) {
+        const place = document.createElement('td');
+        const medal = MEDALS[entry.rank];
+        if (medal) {
+          const badge = document.createElement('span');
+          badge.className = 'rank-medal rank-' + medal[0];
+          badge.textContent = entry.rank;
+          badge.title = medal[1] + ' · 第 ' + entry.rank + ' 名';
+          place.setAttribute('aria-label', badge.title);
+          place.append(badge);
+        } else {
+          place.textContent = entry.rank;
+        }
+        tr.append(place);
+        for (const value of [entry.nickname, time(entry.bestMs)]) {
           const cell = document.createElement('td');
           cell.textContent = value;
           tr.append(cell);
@@ -159,24 +184,11 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
         rows.append(tr);
       }
       $('score-board-body').replaceChildren(rows);
-      $('score-board-summary').textContent = '每位骑手保留一次最快成绩，同用时并列。';
-      $('score-board-message').textContent = total === 0 ? '还没有通关成绩。下一位上榜的骑手可以是你。' : '';
+      $('score-board-message').textContent = entries.length ? '' : '还没有通关成绩。';
       $('score-table').hidden = !entries.length;
-      $('score-pages').hidden = total <= PAGE_SIZE;
-      $('score-prev').disabled = boardOffset === 0;
-      $('score-next').disabled = boardOffset + PAGE_SIZE >= total;
-      $('score-page-range').textContent = (boardOffset + 1) + '–' + (boardOffset + entries.length) + ' / ' + total;
     } catch {
       if (request === boardRequest) $('score-board-message').textContent = '暂时无法读取排行榜，点「刷新」重试。';
     }
-  }
-
-  function openBoard() {
-    if (document.body.dataset.phase === 'playing' || boardDialog.open) return;
-    boardOffset = 0;
-    boardDialog.showModal();
-    displayProfile();
-    refreshBoard();
   }
 
   function updateRetryButtons() {
@@ -221,8 +233,8 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
         profile.bestMs = Math.min(profile.bestMs ?? Infinity, player.bestMs);
         displayProfile();
       }
-      if (current) resultText(current, '已上榜 · 个人最快 ' + time(player.bestMs) + ' · 第 ' + rank + ' 名');
-      if (boardDialog.open) refreshBoard();
+      if (current) resultText(current, '成绩已保存 · 个人最快 ' + time(player.bestMs) + ' · 第 ' + rank + ' 名');
+      refreshBoard();
     } catch (error) {
       record.failed = !error.status || error.status >= 500 || error.status === 429 || error.status === 408;
       if (!record.failed) pending.delete(record.runId);
@@ -281,31 +293,24 @@ export function createLeaderboard({ apiBase, onlineUrl, formatTime }) {
     const target = new URL(onlineUrl, document.baseURI);
     target.hash = 'leaderboard';
     $('score-static-link').href = $('score-online').href = target.href;
-    $('score-name-edit').hidden = $('score-board-open').hidden = !apiBase;
+    $('score-name-edit').hidden = !apiBase;
     $('score-static-link').hidden = Boolean(apiBase);
-    $('score-board-open').addEventListener('click', openBoard);
-    $('score-board-result').addEventListener('click', openBoard);
-    $('score-board-close').addEventListener('click', () => boardDialog.close());
     $('score-board-refresh').addEventListener('click', refreshBoard);
-    $('score-prev').addEventListener('click', () => { boardOffset = Math.max(0, boardOffset - PAGE_SIZE); refreshBoard(); });
-    $('score-next').addEventListener('click', () => { boardOffset += PAGE_SIZE; refreshBoard(); });
     $('score-name-edit').addEventListener('click', openName);
     $('score-name-form').addEventListener('submit', saveName);
-    $('score-guest').addEventListener('click', dismissName);
-    $('score-name-close').addEventListener('click', dismissName);
+    $('score-guest').addEventListener('click', () => dismissName(true));
+    $('score-name-close').addEventListener('click', () => dismissName());
     nameDialog.addEventListener('cancel', event => { event.preventDefault(); dismissName(); });
     $('score-retry-result').addEventListener('click', retryFailed);
     $('score-retry-board').addEventListener('click', retryFailed);
+    refreshBoard();
     if (!apiBase) return;
     restoreQueue();
-    if (location.hash === '#leaderboard') openBoard();
     try {
       await readProfile();
       retryFailed();
-      if (document.body.dataset.phase !== 'ready' || document.querySelector('dialog[open]')) return;
-      if (location.hash !== '#leaderboard' && !profile && !tabValue(GUEST_KEY)) openName();
     } catch { /* The garage remains playable while the network is down. */ }
   }
 
-  return { init, beginRun, finishRun, abandonRun };
+  return { init, requestStart, beginRun, finishRun, abandonRun, refreshBoard };
 }
