@@ -16,6 +16,7 @@ const notice = $('scene-notice');
 const countdownBanner = $('race-countdown');
 const keys = new Set();
 const throttle = $('throttle');
+const sound = $('sound');
 const touchInput = matchMedia('(any-pointer: coarse), (max-width: 740px)');
 const game = createGame({ onEvent: handleEvent });
 const { state } = game;
@@ -33,7 +34,8 @@ const touch = bindTouchControls($('touch-controls'), {
 let displayedAction;
 let view;
 let audio;
-let audible = false;
+let audible = true;
+let fullscreenTransition = Promise.resolve();
 let resumeAfterHelp = false;
 let lastNotice = 0;
 let previousTime = performance.now();
@@ -48,8 +50,23 @@ function formatTime(seconds) {
   return two(Math.floor(centis / 6000)) + ':' + two(Math.floor(centis / 100) % 60) + '.' + two(centis % 100);
 }
 
-function beep(hz, duration = 0.08, type = 'sine', volume = 0.045, endHz = hz, delay = 0) {
-  if (!audible || !audio || audio.state !== 'running') return;
+function setSound(enabled) {
+  audible = enabled;
+  sound.title = audible ? '音效开' : '音效关';
+  sound.innerHTML = icon(audible ? 'volume-2' : 'volume-x') + '<span>' + sound.title + '</span>';
+  sound.setAttribute('aria-pressed', audible);
+}
+
+async function beep(hz, duration = 0.08, type = 'sine', volume = 0.045, endHz = hz, delay = 0) {
+  if (!audible) return;
+  try {
+    audio ??= new (window.AudioContext || window.webkitAudioContext)();
+    if (audio.state !== 'running') await audio.resume();
+  } catch {
+    setSound(false);
+    return;
+  }
+  if (!audible || audio.state !== 'running') return;
   const tone = audio.createOscillator();
   const envelope = audio.createGain();
   const at = audio.currentTime + delay;
@@ -190,6 +207,7 @@ function handleEvent(name, data = {}) {
       showPhase();
       break;
     case 'countdown':
+      setCourseFullscreen(true);
       keys.clear(); touch.clear(); notice.hidden = true;
       $('achievement-toast').hidden = true;
       showPhase();
@@ -268,8 +286,12 @@ function handleEvent(name, data = {}) {
       if (name === 'caught') beep(490, 0.3, 'triangle', 0.07, 135);
       else [466, 587, 698, 932].forEach((pitch, i) => beep(pitch, 0.18, 'sine', 0.055, pitch, i * 0.1));
       showPhase(data);
-      if (name === 'won') leaderboard.finishRun(Math.round(state.elapsed * 1000));
-      else leaderboard.abandonRun();
+      if (name === 'won') {
+        leaderboard.finishRun(Math.round(state.elapsed * 1000));
+        setCourseFullscreen(false).then(() => {
+          if (state.phase === 'won') layer.scrollIntoView({ block: 'center' });
+        });
+      } else leaderboard.abandonRun();
       break;
   }
 }
@@ -321,20 +343,42 @@ function setThrottle(value) {
   $('throttle-value').textContent = throttle.value + '%';
   $('touch-gas-value').textContent = throttle.value + '%';
 }
+function courseExpanded() {
+  return document.fullscreenElement === course || course.classList.contains('expanded');
+}
 function syncExpand() {
-  const expanded = Boolean(document.fullscreenElement || course.classList.contains('expanded'));
+  const expanded = courseExpanded();
+  document.body.classList.toggle('course-expanded', expanded);
+  const nextButton = expanded ? $('ride-help') : $('help');
+  if (sound.nextElementSibling !== nextButton) nextButton.before(sound);
   $('expand').innerHTML = icon(expanded ? 'minimize' : 'maximize');
   $('expand').setAttribute('aria-label', expanded ? '退出全屏' : '全屏赛道');
   $('expand').title = $('expand').getAttribute('aria-label');
   view?.resize();
 }
+function setCourseFullscreen(expand) {
+  // Serialize browser transitions so a quick return to the garage can undo a pending request.
+  fullscreenTransition = fullscreenTransition.then(async () => {
+    if (expand === courseExpanded()) return;
+    if (expand) {
+      try { await course.requestFullscreen(); }
+      catch { course.classList.add('expanded'); }
+    } else {
+      course.classList.remove('expanded');
+      if (document.fullscreenElement === course) {
+        try { await document.exitFullscreen(); }
+        catch { /* The browser can exit independently, e.g. on Escape. */ }
+      }
+    }
+    syncExpand();
+  });
+  return fullscreenTransition;
+}
 $('start').addEventListener('click', mainAction);
 bindActionButton($('view-chip'), () => game.pause());
 bindActionButton($('result-go'), mainAction);
 async function returnToGarage(target) {
-  if (document.fullscreenElement === course) await document.exitFullscreen();
-  course.classList.remove('expanded');
-  syncExpand();
+  await setCourseFullscreen(false);
   game.reset();
   leaderboard.refreshBoard();
   if (target) {
@@ -365,15 +409,10 @@ course.addEventListener('wheel', scrollThrottle, { passive: false });
 $('flight').addEventListener('click', tryFlight);
 bindActionButton($('touch-flight'), tryFlight);
 bindActionButton($('push-mode'), togglePush);
-$('sound').addEventListener('click', async () => {
-  try {
-    audio ??= new (window.AudioContext || window.webkitAudioContext)();
-    if (audio.state === 'suspended') await audio.resume();
-    audible = !audible;
-  } catch { audible = false; }
-  $('sound').innerHTML = icon(audible ? 'volume-2' : 'volume-x') + '<span>' + (audible ? '音效开' : '音效关') + '</span>';
-  $('sound').setAttribute('aria-pressed', audible);
+sound.addEventListener('click', () => {
+  setSound(!audible);
   if (audible) beep(620);
+  if (state.phase === 'playing' || state.phase === 'countdown') focusCourse();
 });
 function openHelp() {
   resumeAfterHelp = state.phase === 'playing' || state.phase === 'countdown';
@@ -403,21 +442,12 @@ function showViewChoice(mode) {
   const choice = viewChoices[mode];
   const button = $('view-toggle');
   button.dataset.view = mode;
-  button.innerHTML = icon(choice.symbol);
-  if (choice.text) button.append(document.createTextNode(choice.text));
+  button.innerHTML = icon(choice.symbol) + (choice.text ? '<span>' + choice.text + '</span>' : '');
   button.title = choice.label;
   button.setAttribute('aria-label', choice.label);
 }
 bindActionButton($('view-toggle'), () => view?.toggleView());
-bindActionButton($('expand'), async () => {
-  if (document.fullscreenElement) await document.exitFullscreen();
-  else if (course.classList.contains('expanded')) course.classList.remove('expanded');
-  else {
-    try { await course.requestFullscreen(); }
-    catch { course.classList.add('expanded'); }
-  }
-  syncExpand();
-});
+bindActionButton($('expand'), () => setCourseFullscreen(!courseExpanded()));
 document.addEventListener('fullscreenchange', syncExpand);
 
 const rideKeys = ['KeyA', 'KeyD', 'KeyS', 'KeyW', 'ArrowLeft', 'ArrowRight', 'ArrowDown', 'ArrowUp', 'Space', 'KeyE', 'KeyF'];
@@ -425,7 +455,7 @@ window.addEventListener('keydown', event => {
   if (document.querySelector('dialog[open]') || event.metaKey || event.ctrlKey || event.altKey) return;
   const code = event.code;
   if (code === 'Escape') {
-    if (course.classList.contains('expanded')) { course.classList.remove('expanded'); syncExpand(); }
+    if (course.classList.contains('expanded')) setCourseFullscreen(false);
     else if (state.phase === 'paused') game.resume();
     else if (state.phase === 'playing' || state.phase === 'countdown') game.pause();
     return;
