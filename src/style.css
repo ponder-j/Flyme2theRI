@@ -236,10 +236,12 @@ body[data-phase="paused"] .score-result { display: none; }
 .score-table th { text-align: left; font-size: 12px; color: var(--muted); font-weight: 600; }
 .score-table td, .score-table th { padding: 8px 4px; border-bottom: 1px solid var(--edge); }
 .score-table th:first-child { width: 40px; }
+.score-table :is(th,td):first-child { text-align: center; }
+.score-table td:first-child { font: 700 15px/1 var(--display); }
 .score-table td:nth-child(2) { overflow-wrap: anywhere; }
 .score-table :is(th,td):last-child { text-align: right; white-space: nowrap; }
 .score-table th:last-child { width: 84px; }
-.score-table td:first-child, .score-table td:last-child { font-family: var(--mono); font-size: 12px; }
+.score-table td:last-child { font-family: var(--mono); font-size: 12px; }
 .score-table .score-mine { background: #edf4dc; font-weight: 700; }
 .score-board { container-type: inline-size; }
 @container (max-width: 546px) {
@@ -261,7 +263,7 @@ body[data-phase="paused"] .score-result { display: none; }
   .stone-achievement { padding: 11px 0 0; border-left: 0; border-top: 1px solid #525c4b; }
   .controls-panel { grid-area: guide; }
 }
-.rank-medal { position: relative; display: inline-grid; place-items: center; width: 25px; height: 25px; margin: 0 0 4px; border: 2px solid var(--medal-rim); border-radius: 50%; background: var(--medal-face); color: var(--medal-ink); font: 700 15px/1 var(--display); }
+.rank-medal { position: relative; display: inline-grid; place-items: center; width: 25px; height: 25px; margin: 0 0 4px; border: 2px solid var(--medal-rim); border-radius: 50%; background: var(--medal-face); color: var(--medal-ink); }
 .rank-medal::after { content: ""; position: absolute; top: 100%; left: 4px; right: 4px; height: 6px; background: var(--medal-rim); clip-path: polygon(0 0,100% 0,96% 100%,50% 63%,4% 100%); }
 .rank-gold { --medal-face: #ffdc72; --medal-rim: #a17a20; --medal-ink: #45300a; }
 .rank-silver { --medal-face: #dae4ed; --medal-rim: #7c8c9d; --medal-ink: #273543; }
